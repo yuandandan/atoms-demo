@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Environment variables (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+apps/server/.env
+apps/web/.env
+!.env.example
+!apps/server/.env.example
+
+# SQLite databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+apps/server/prisma/*.db*
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+coverage/

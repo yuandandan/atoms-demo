@@ -1,0 +1,230 @@
+import type { FileMap } from '@atoms-demo/shared';
+import { nanoid } from 'nanoid';
+import { EXAMPLE_PROJECTS, createStarterFiles } from '../agent/template.js';
+import { parseFilesJson, prisma } from '../db.js';
+import { logInfo } from '../middleware/logger.js';
+
+export const SYSTEM_OWNER_TOKEN = '__atoms_system_examples__';
+
+/**
+ * Idempotently seeds the 2 built-in showcase example projects along with
+ * their initial versions, welcome messages, and real cloud database records.
+ */
+export async function ensureExampleProjectsSeeded() {
+  for (const def of EXAMPLE_PROJECTS) {
+    const existing = await prisma.project.findUnique({ where: { id: def.id } });
+    if (existing) continue;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.project.create({
+        data: {
+          id: def.id,
+          ownerToken: SYSTEM_OWNER_TOKEN,
+          name: def.name,
+          description: def.description,
+          template: 'react-tailwind-db',
+          filesJson: JSON.stringify(def.files),
+          currentVersion: 1,
+          isExample: true,
+        },
+      });
+
+      await tx.projectVersion.create({
+        data: {
+          projectId: def.id,
+          versionNumber: 1,
+          title: `初始化 ${def.name}`,
+          filesJson: JSON.stringify(def.files),
+          changedFilesJson: JSON.stringify(Object.keys(def.files)),
+        },
+      });
+
+      await tx.message.createMany({
+        data: [
+          {
+            projectId: def.id,
+            role: 'user',
+            content: def.initialPrompt,
+          },
+          {
+            projectId: def.id,
+            role: 'assistant',
+            agentRole: 'planner',
+            content: def.plannerSummary,
+          },
+          {
+            projectId: def.id,
+            role: 'assistant',
+            agentRole: 'engineer',
+            content: def.engineerSummary,
+            versionNumber: 1,
+          },
+        ],
+      });
+
+      if (def.records.length > 0) {
+        await tx.appRecord.createMany({
+          data: def.records.map((rec) => ({
+            projectId: def.id,
+            collection: rec.collection,
+            dataJson: JSON.stringify(rec.data),
+          })),
+        });
+      }
+    });
+
+    logInfo('example_project_seeded', {
+      projectId: def.id,
+      name: def.name,
+      recordsCount: def.records.length,
+    });
+  }
+}
+
+export async function createBlankProject(ownerToken: string, name?: string) {
+  const files = createStarterFiles();
+  const projectName = name?.trim() || '未命名应用';
+
+  return prisma.$transaction(async (tx) => {
+    const project = await tx.project.create({
+      data: {
+        ownerToken,
+        name: projectName,
+        description: '',
+        template: 'react-tailwind-db',
+        filesJson: JSON.stringify(files),
+        currentVersion: 1,
+        isExample: false,
+      },
+    });
+
+    await tx.projectVersion.create({
+      data: {
+        projectId: project.id,
+        versionNumber: 1,
+        title: '初始化工作区模板',
+        filesJson: JSON.stringify(files),
+        changedFilesJson: JSON.stringify(Object.keys(files)),
+      },
+    });
+
+    return project;
+  });
+}
+
+/**
+ * Forks an example or shared project into the caller's own ownerToken workspace,
+ * preserving all files, messages, versions, and app_records without mutating the source.
+ */
+export async function forkProjectForOwner(
+  sourceProjectId: string,
+  targetOwnerToken: string,
+  overrideFiles?: FileMap,
+  customName?: string,
+) {
+  const source = await prisma.project.findUnique({
+    where: { id: sourceProjectId },
+    include: {
+      messages: { orderBy: { createdAt: 'asc' } },
+      versions: { orderBy: { versionNumber: 'asc' } },
+      appRecords: { orderBy: { createdAt: 'asc' } },
+    },
+  });
+
+  if (!source) {
+    throw new Error(`Source project not found: ${sourceProjectId}`);
+  }
+
+  const filesToUse = overrideFiles ?? parseFilesJson(source.filesJson);
+  const newName = customName?.trim() || `${source.name} (副本)`;
+
+  return prisma.$transaction(async (tx) => {
+    const forked = await tx.project.create({
+      data: {
+        ownerToken: targetOwnerToken,
+        name: newName,
+        description: source.description,
+        template: source.template,
+        filesJson: JSON.stringify(filesToUse),
+        currentVersion: source.currentVersion,
+        isExample: false,
+      },
+    });
+
+    if (source.versions.length > 0) {
+      await tx.projectVersion.createMany({
+        data: source.versions.map((v) => ({
+          projectId: forked.id,
+          versionNumber: v.versionNumber,
+          title: v.title,
+          filesJson: v.filesJson,
+          changedFilesJson: v.changedFilesJson,
+        })),
+      });
+    } else {
+      await tx.projectVersion.create({
+        data: {
+          projectId: forked.id,
+          versionNumber: 1,
+          title: 'Fork 初始化快照',
+          filesJson: JSON.stringify(filesToUse),
+          changedFilesJson: JSON.stringify(Object.keys(filesToUse)),
+        },
+      });
+    }
+
+    if (source.messages.length > 0) {
+      await tx.message.createMany({
+        data: source.messages.map((m) => ({
+          projectId: forked.id,
+          role: m.role,
+          agentRole: m.agentRole,
+          content: m.content,
+          stepsJson: m.stepsJson,
+          versionNumber: m.versionNumber,
+        })),
+      });
+    }
+
+    if (source.appRecords.length > 0) {
+      await tx.appRecord.createMany({
+        data: source.appRecords.map((r) => ({
+          projectId: forked.id,
+          collection: r.collection,
+          dataJson: r.dataJson,
+        })),
+      });
+    }
+
+    return forked;
+  });
+}
+
+/**
+ * Ensures the caller has write ownership of a project.
+ * If the target project is a built-in example (or belongs to someone else),
+ * silently forks it into the caller's ownerToken and returns the forked copy.
+ */
+export async function ensureWritableProject(projectId: string, ownerToken: string) {
+  const existing = await prisma.project.findUnique({ where: { id: projectId } });
+  if (!existing) {
+    throw new Error(`Project not found: ${projectId}`);
+  }
+  if (existing.isExample || existing.ownerToken !== ownerToken) {
+    const forked = await forkProjectForOwner(existing.id, ownerToken);
+    return { project: forked, forked: true, fromProjectId: existing.id };
+  }
+  return { project: existing, forked: false, fromProjectId: null as string | null };
+}
+
+export function generateDeploySlug(projectName: string): string {
+  const asciiBase = projectName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 18);
+  const suffix = nanoid(6)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, 'x');
+  return asciiBase ? `${asciiBase}-${suffix}` : `app-${suffix}`;
+}

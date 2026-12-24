@@ -1,0 +1,26 @@
+{
+  "name": "atoms-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI-driven multi-file web application builder and visual workspace",
+  "packageManager": "pnpm@10.22.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,green \"pnpm --filter @atoms-demo/server dev\" \"pnpm --filter @atoms-demo/web dev\"",
+    "dev:server": "pnpm --filter @atoms-demo/server dev",
+    "dev:web": "pnpm --filter @atoms-demo/web dev",
+    "db:generate": "pnpm --filter @atoms-demo/server db:generate",
+    "db:push": "pnpm --filter @atoms-demo/server db:push",
+    "typecheck": "pnpm --filter @atoms-demo/shared typecheck && pnpm --filter @atoms-demo/server typecheck && pnpm --filter @atoms-demo/web typecheck",
+    "build": "pnpm --filter @atoms-demo/shared build && pnpm --filter @atoms-demo/server build && pnpm --filter @atoms-demo/web build",
+    "lint": "biome check .",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3"
+  }
+}

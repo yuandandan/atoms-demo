@@ -1,0 +1,101 @@
+import { type SseEvent, chatRequestSchema } from '@atoms-demo/shared';
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { runAgentTurn } from '../agent/orchestrator.js';
+import { chatRateLimiter } from '../middleware/rate-limit.js';
+import { ensureWritableProject } from '../services/project-service.js';
+
+export const chatRoutes = new Hono();
+
+chatRoutes.post('/', chatRateLimiter, async (c) => {
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = chatRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: 'Invalid chat request payload',
+        details: parsed.error.flatten(),
+      },
+      400,
+    );
+  }
+
+  const request = parsed.data;
+
+  let targetProjectId = request.projectId;
+  let forkedInfo: { fromProjectId: string; projectId: string; projectName: string } | null = null;
+
+  try {
+    const res = await ensureWritableProject(request.projectId, request.ownerToken);
+    targetProjectId = res.project.id;
+    if (res.forked && res.fromProjectId) {
+      forkedInfo = {
+        fromProjectId: res.fromProjectId,
+        projectId: res.project.id,
+        projectName: res.project.name,
+      };
+    }
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Unable to resolve project' }, 404);
+  }
+
+  c.header('Cache-Control', 'no-cache, no-transform');
+  c.header('X-Accel-Buffering', 'no');
+
+  return streamSSE(c, async (stream) => {
+    const abortController = new AbortController();
+    stream.onAbort(() => {
+      abortController.abort(new Error('Client disconnected'));
+    });
+
+    const queue: SseEvent[] = [];
+    let flushing = false;
+    let closed = false;
+
+    async function flushQueue() {
+      if (flushing || closed) return;
+      flushing = true;
+      try {
+        while (queue.length > 0 && !closed) {
+          const ev = queue.shift()!;
+          await stream.writeSSE({
+            event: ev.type,
+            data: JSON.stringify(ev),
+          });
+        }
+      } catch {
+        closed = true;
+        abortController.abort(new Error('SSE stream write failed'));
+      } finally {
+        flushing = false;
+      }
+    }
+
+    const emit = (ev: SseEvent) => {
+      if (closed) return;
+      queue.push(ev);
+      void flushQueue();
+    };
+
+    if (forkedInfo) {
+      emit({
+        type: 'project_forked',
+        fromProjectId: forkedInfo.fromProjectId,
+        projectId: forkedInfo.projectId,
+        projectName: forkedInfo.projectName,
+      });
+    }
+
+    await runAgentTurn({
+      projectId: targetProjectId,
+      request,
+      emit,
+      signal: abortController.signal,
+    });
+
+    // Wait for any remaining queued events to flush cleanly
+    while ((flushing || queue.length > 0) && !closed) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  });
+});

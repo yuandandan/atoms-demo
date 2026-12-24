@@ -1,0 +1,190 @@
+# Atoms-Demo · AI 全栈应用生成与可视化工作台
+
+一个可本地一键运行的 AI 原生全栈应用构建与可视化工作台，完整打通 **「架构规划（Planner）→ 多文件编码（Engineer）→ 实时热更新预览 → 迷你 Atoms Cloud 数据持久化 → 点选修改 & 报错一键 Resolve → 版本回滚 → 冻结快照一键发布」** 全链路闭环。
+
+---
+
+## 核心特性
+
+- **免登录匿名隔离 & 预置高颜值示例项目**：首次打开自动分配浏览器持久化 `owner_token`，内置 2 个自带真实云端初始数据的多文件示例应用（**Kōhī 精品咖啡馆预约系统**、**Pulse 敏捷任务看板**）；访客在示例项目发消息、改代码或发布时自动**静默 Fork** 至个人工作区，零污染原示例。
+- **两阶段服务端 Agent 引擎 + AG-UI 风格 SSE 事件流**：
+  - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS 工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
+  - 5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）：拦截 `../` 路径穿越、禁止篡改受保护底座文件（`src/lib/preview-bridge.ts`、`src/lib/db.ts`）、禁止删除入口文件、单文件 ≤ 100KB、总文件数 ≤ 50。
+  - 宽松可配置步数上限（`AGENT_MAX_STEPS=50`）与超时保护（`AGENT_TIMEOUT_MS=300000`），前端随时点击 `Stop` 立即通过 `AbortController` 中止服务端流。
+- **迷你「Atoms Cloud」数据底座 + Database 面板**：
+  - 后端基于 `app_records` 表提供 REST（`/api/app-data/:projectId/:collection`）与 tRPC 管理接口，内置记录体积（≤ 16KB）与容量（≤ 500 条/项目）防护。
+  - 预置 `src/lib/db.ts` SDK 通过 `postMessage` 经宿主页面同源代理请求后端，彻底免疫 Chrome Private Network Access / Loopback CORS 限制，让生成出来的 React 应用与右侧 **Database** 面板、以及公开分享页 `/share/:slug` 实时互通。
+- **Preview Bridge（报错一键 Resolve + Select Element 点选）**：
+  - 捕获 `window.onerror`、`unhandledrejection`、React ErrorBoundary 与 Sandpack 编译错误，在预览底部呈现克制的「问题报告 + 一键 `Resolve` 修复条」。
+  - 开启 `Select Element` 可在预览画布内悬停高亮并点击捕获元素标签/文案/类名/DOM 路径，精准挂载至底部聊天框定向修改。
+- **版本快照回滚 & 冻结快照隔离发布**：
+  - 每轮 AI 生成或 Code 视图手动保存自动生成 `v1 / v2 / ...` 快照，支持随时切换预览与一键回滚为新版本。
+  - 点击 `Publish` 冻结当前工作区快照并生成独立分享页 `/share/:slug`；后续在工作区继续迭代不影响已发布的线上页面，仅点击 `Update` 才同步上线。
+
+---
+
+## 整体架构图
+
+```mermaid
+flowchart LR
+  subgraph Browser["前端工作台 (Vite + React 19 + Tailwind v4)"]
+    Chat["左栏：Chat & Planner/Engineer 步骤流"]
+    Workbench["右栏：Preview / Code / Database"]
+    Sandpack["Sandpack 无头多文件打包引擎"]
+    Bridge["Preview Bridge (错误采集 / 点选 / DB 同源代理)"]
+    Store["Zustand 状态中心"]
+
+    Chat <--> Store
+    Workbench <--> Store
+    Store --> Sandpack
+    Sandpack <--> Bridge
+    Bridge -- "postMessage" --> Workbench
+  end
+
+  subgraph Server["后端服务 (Hono + tRPC v11 + Vercel AI SDK)"]
+    Trpc["tRPC API (project / version / deployment / appData)"]
+    ChatSSE["POST /api/chat (SSE 流 + IP 限流)"]
+    Orchestrator["两阶段 Agent 编排 (Planner -> Engineer)"]
+    VFS["服务端内存 VFS + 路径安全校验"]
+    AppData["REST /api/app-data/:projectId/:collection"]
+
+    ChatSSE --> Orchestrator
+    Orchestrator <--> VFS
+  end
+
+  subgraph Infra["持久化与模型"]
+    SQLite[("SQLite + Prisma 6 (5 张核心表)")]
+    LLM["OpenAI-Compatible LLM (DeepSeek)"]
+  end
+
+  Chat -- "SSE 事件流" --> ChatSSE
+  Workbench -- "tRPC HTTP" --> Trpc
+  Bridge -- "同源代理读写" --> AppData
+  Orchestrator <--> LLM
+  VFS -- "回合结束原子事务落库" --> SQLite
+  Trpc <--> SQLite
+  AppData <--> SQLite
+```
+
+---
+
+## Design System 规范
+
+界面视觉对标 **Linear / Vercel v0 / Atoms.dev**，通过 CSS Custom Properties（见 `apps/web/src/index.css`）实现系统化 Design Tokens 与浅/深色一键切换：
+
+| 维度 | 浅色模式（默认） | 深色模式 | 规范说明 |
+| --- | --- | --- | --- |
+| **画布 / 表面 / 浮层** | `#FAFAFA` / `#FFFFFF` / `#F4F4F5` | `#09090B` / `#111113` / `#18181B` | 三级中性表面层次，拒绝花哨渐变 |
+| **边框层级** | `#E4E4E7` / `#D4D4D8` | `#27272A` / `#3F3F46` | 细腻 `1px` 分割线，克制微阴影 |
+| **主操作色 & 聚焦色** | `#18181B`（深炭） / `#2563EB`（钴蓝聚焦） | `#FAFAFA` / `#3B82F6` | 单一克制主强调色 + 聚焦蓝仅用于高亮/点选框 |
+| **语义状态色** | Emerald `#059669` · Amber `#D97706` · Rose `#DC2626` | Emerald `#34D399` · Amber `#FBBF24` · Rose `#F87171` | 成功/警告/危险语义一致 |
+| **排版与对齐** | `Inter` + `JetBrains Mono` + `tabular-nums` | 同左 | 代码、文件路径、版本号与数据计数等宽对齐 |
+
+同时，Engineer 的 System Prompt 中也植入了同等级别的商业 UI 规范，确保 AI 实时生成出来的应用本身即具备克制配色、清晰留白与响应式质感。
+
+---
+
+## 关键工程取舍
+
+1. **Sandpack 浏览器内打包 + 服务端 VFS Agent 循环**：相比自建 Docker/E2B 容器或 WebContainer，Sandpack 开箱支持多文件 React + TypeScript + Tailwind 毫秒级热更新且零服务端容器风险；同时 Agent 循环 100% 运行在 Hono 服务端，通过 AG-UI 风格 SSE 推送 `file_upsert` / `file_delete`，彻底省掉 WebSocket 反向 RPC 复杂度，且业务与预览引擎解耦，未来可平滑切换 E2B 云沙箱。
+2. **`postMessage` 同源代理迷你 Atoms Cloud DB**：Chrome 130+ 的 Private Network Access 策略会拦截跨源 HTTPS iframe（如 Sandpack bundler）直接 `fetch` 本地回环地址。让 `src/lib/db.ts` 经宿主页面同源代理 `/api/app-data`，不仅彻底规避 CORS / PNA / Mixed-Content 问题，还能实时联动刷新工作台顶部 `Database` 角标。
+3. **半自动「一键 Resolve」而非无限后台静默自修**：将修复触发权交给用户，零死循环烧额度风险，与 Atoms 线上产品体验一致。
+4. **本地零外部依赖 SQLite + Prisma 6**：评审者与开发者只需 `pnpm install && pnpm db:push && pnpm dev` 即可秒级拉起全栈应用并自动 Seed 示例数据；生产环境仅需修改 `DATABASE_URL` 与 Prisma provider 即可无缝迁移至 MySQL / PostgreSQL。
+
+---
+
+## 本地一键启动指南
+
+### 环境要求
+
+- Node.js >= 20（已在 Node `v24.11.1` 验证通过）
+- pnpm >= 9（已在 pnpm `10.22.0` 验证通过）
+
+### 1. 配置环境变量
+
+复制服务端示例环境变量并填入你的 OpenAI-Compatible API Key（默认兼容 DeepSeek）：
+
+```bash
+cp apps/server/.env.example apps/server/.env
+```
+
+编辑 `apps/server/.env`：
+
+```dotenv
+DEEPSEEK_API_KEY=your_api_key_here
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+DEEPSEEK_MODEL=deepseek-chat
+SERVER_PORT=3001
+DATABASE_URL="file:./dev.db"
+AGENT_MAX_STEPS=50
+AGENT_TIMEOUT_MS=300000
+RATE_LIMIT_MAX_PER_HOUR=60
+```
+
+### 2. 安装依赖、初始化 SQLite 数据库并启动
+
+```bash
+pnpm install
+pnpm db:push
+pnpm dev
+```
+
+启动后访问：
+- 前端工作台：`http://127.0.0.1:5173`
+- 后端健康检查：`http://127.0.0.1:3001/api/health`
+
+### 常用工程命令
+
+```bash
+pnpm typecheck   # 全 Monorepo TypeScript strict 类型检查
+pnpm build       # 构建 shared / server / web 全量生产产物
+pnpm lint        # Biome 代码风格与静态检查
+pnpm format      # Biome 自动格式化
+```
+
+---
+
+## 项目目录结构
+
+```text
+atoms-demo/
+├── apps/
+│   ├── server/                     # Hono + tRPC v11 + Prisma 6 (SQLite) + Vercel AI SDK
+│   │   ├── prisma/schema.prisma    # 5 张核心表 (projects / messages / project_versions / deployments / app_records)
+│   │   └── src/
+│   │       ├── index.ts            # Hono 服务入口 (CORS / Logger / Health / tRPC / REST / SSE)
+│   │       ├── config.ts           # 环境变量加载与校验
+│   │       ├── db.ts               # Prisma 客户端与安全 JSON 工具
+│   │       ├── agent/
+│   │       │   ├── orchestrator.ts # 两阶段 Agent (Planner -> Engineer) 与原子落库
+│   │       │   ├── tools.ts        # 5 个 VFS 文件工具 + 路径/容量安全边界
+│   │       │   ├── prompts.ts      # Planner & Engineer System Prompt（含 UI 规范与 db SDK 约定）
+│   │       │   └── template.ts     # Starter Template + 2 个内置示例项目与真实初始记录
+│   │       ├── routers/index.ts    # tRPC 路由 (project / version / deployment / appData)
+│   │       ├── routes/             # /api/chat (SSE) & /api/app-data (REST)
+│   │       ├── services/           # 幂等 Seed、静默 Fork、Slug 生成
+│   │       └── middleware/         # IP 限流与结构化 JSON 请求日志
+│   └── web/                        # Vite 6 + React 19 + Tailwind v4 + Zustand + CodeMirror 6 + Sandpack
+│       └── src/
+│           ├── index.css           # Design System CSS Variables (Light / Dark)
+│           ├── pages/              # WorkspacePage / SharePage / StandalonePreviewPage
+│           ├── components/
+│           │   ├── layout/         # 48px TopToolbar (项目切换 / 分段视图 / 版本历史 / 主题 / Publish)
+│           │   ├── chat/           # ChatPanel / Planner 卡片 / 工具步骤卡片 / 版本里程碑卡片
+│           │   ├── preview/        # PreviewPane (Sandpack 无头预览 / 视口切换 / Select Element / Resolve 条)
+│           │   ├── editor/         # CodePane (树形文件浏览器 + CodeMirror 6)
+│           │   ├── database/       # DatabasePane (迷你 Atoms Cloud 集合与动态数据表)
+│           │   └── publish/        # PublishModal (冻结快照发布与更新)
+│           ├── stores/             # Zustand 工作区与流式状态
+│           └── lib/                # tRPC client / SSE reader / postMessage DB bridge / ownerToken
+└── packages/
+    └── shared/                     # 共享 Zod Schema、SSE 事件协议、路径校验与 Starter Prompts
+```
+
+---
+
+## 后续演进路线图
+
+1. **P0（生成质量与编辑效率）**：接入 Prompt Caching 降本提速；升级 `replaceInFile` 为容错模糊匹配 / AST 级局部编辑；支持参考图多模态输入与主题预设切换。
+2. **P1（全栈沙箱与真实托管后端）**：将预览层抽象为 `SandboxProvider` 接口（纯前端走 Sandpack，全栈/Node/Python 走 E2B / Daytona 云沙箱）；将通用 `app_records` 演进为按项目隔离的 Serverless Postgres + 内置 OIDC 鉴权。
+3. **P2（生产级发布与评测闭环）**：接入自定义域名与按需 HTTPS（Caddy / Cloudflare for SaaS）；发布前静态安全扫描与多模型并行评测（Race Mode）。

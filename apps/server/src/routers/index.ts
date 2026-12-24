@@ -1,0 +1,618 @@
+import {
+  APP_DATA_LIMITS,
+  PROTECTED_FILES,
+  VFS_LIMITS,
+  isValidCollectionName,
+  normalizeVfsPath,
+} from '@atoms-demo/shared';
+import { TRPCError, initTRPC } from '@trpc/server';
+import { z } from 'zod';
+import {
+  parseFilesJson,
+  parseJsonSafe,
+  parseStepsJson,
+  parseStringArrayJson,
+  prisma,
+} from '../db.js';
+import {
+  createBlankProject,
+  ensureWritableProject,
+  forkProjectForOwner,
+  generateDeploySlug,
+} from '../services/project-service.js';
+
+const t = initTRPC.create();
+const publicProcedure = t.procedure;
+const router = t.router;
+
+const ownerTokenSchema = z.string().min(4).max(128);
+
+export const appRouter = router({
+  project: router({
+    list: publicProcedure
+      .input(z.object({ ownerToken: ownerTokenSchema }))
+      .query(async ({ input }) => {
+        const projects = await prisma.project.findMany({
+          where: {
+            OR: [{ ownerToken: input.ownerToken }, { isExample: true }],
+          },
+          orderBy: [{ isExample: 'asc' }, { updatedAt: 'desc' }],
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            currentVersion: true,
+            isExample: true,
+            createdAt: true,
+            updatedAt: true,
+            deployment: {
+              select: {
+                slug: true,
+                versionNumber: true,
+                updatedAt: true,
+              },
+            },
+            _count: {
+              select: {
+                appRecords: true,
+                messages: true,
+              },
+            },
+          },
+        });
+
+        return projects.map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          currentVersion: p.currentVersion,
+          isExample: p.isExample,
+          createdAt: p.createdAt.toISOString(),
+          updatedAt: p.updatedAt.toISOString(),
+          deployment: p.deployment
+            ? {
+                slug: p.deployment.slug,
+                versionNumber: p.deployment.versionNumber,
+                updatedAt: p.deployment.updatedAt.toISOString(),
+              }
+            : null,
+          recordCount: p._count.appRecords,
+          messageCount: p._count.messages,
+        }));
+      }),
+
+    get: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .query(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          include: {
+            messages: { orderBy: { createdAt: 'asc' } },
+            versions: {
+              orderBy: { versionNumber: 'desc' },
+              select: {
+                id: true,
+                versionNumber: true,
+                title: true,
+                changedFilesJson: true,
+                createdAt: true,
+              },
+            },
+            deployment: true,
+            _count: { select: { appRecords: true } },
+          },
+        });
+
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (!project.isExample && project.ownerToken !== input.ownerToken) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'No access to this project' });
+        }
+
+        return {
+          id: project.id,
+          name: project.name,
+          description: project.description,
+          template: project.template,
+          files: parseFilesJson(project.filesJson),
+          currentVersion: project.currentVersion,
+          isExample: project.isExample,
+          recordCount: project._count.appRecords,
+          createdAt: project.createdAt.toISOString(),
+          updatedAt: project.updatedAt.toISOString(),
+          messages: project.messages.map((m) => ({
+            id: m.id,
+            role: m.role as 'user' | 'assistant',
+            agentRole: (m.agentRole as 'planner' | 'engineer' | null) ?? null,
+            content: m.content,
+            steps: parseStepsJson(m.stepsJson),
+            versionNumber: m.versionNumber,
+            createdAt: m.createdAt.toISOString(),
+          })),
+          versions: project.versions.map((v) => ({
+            id: v.id,
+            versionNumber: v.versionNumber,
+            title: v.title,
+            changedFiles: parseStringArrayJson(v.changedFilesJson),
+            createdAt: v.createdAt.toISOString(),
+          })),
+          deployment: project.deployment
+            ? {
+                id: project.deployment.id,
+                slug: project.deployment.slug,
+                versionNumber: project.deployment.versionNumber,
+                publishedAt: project.deployment.publishedAt.toISOString(),
+                updatedAt: project.deployment.updatedAt.toISOString(),
+              }
+            : null,
+        };
+      }),
+
+    create: publicProcedure
+      .input(
+        z.object({
+          ownerToken: ownerTokenSchema,
+          name: z.string().min(1).max(80).optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const created = await createBlankProject(input.ownerToken, input.name);
+        return {
+          id: created.id,
+          name: created.name,
+          currentVersion: created.currentVersion,
+        };
+      }),
+
+    rename: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          name: z.string().trim().min(1).max(80),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const existing = await prisma.project.findUnique({ where: { id: input.projectId } });
+        if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        if (existing.isExample || existing.ownerToken !== input.ownerToken) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Cannot rename example or foreign project',
+          });
+        }
+        const updated = await prisma.project.update({
+          where: { id: input.projectId },
+          data: { name: input.name },
+        });
+        return { id: updated.id, name: updated.name };
+      }),
+
+    delete: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const existing = await prisma.project.findUnique({ where: { id: input.projectId } });
+        if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        if (existing.isExample || existing.ownerToken !== input.ownerToken) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Cannot delete example or foreign project',
+          });
+        }
+        await prisma.project.delete({ where: { id: input.projectId } });
+        return { ok: true };
+      }),
+
+    fork: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          name: z.string().trim().min(1).max(80).optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const forked = await forkProjectForOwner(
+          input.projectId,
+          input.ownerToken,
+          undefined,
+          input.name,
+        );
+        return { id: forked.id, name: forked.name };
+      }),
+
+    saveFiles: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          files: z.record(z.string(), z.string()),
+          title: z.string().trim().min(1).max(120).optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const entries = Object.entries(input.files);
+        if (entries.length > VFS_LIMITS.MAX_FILE_COUNT) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `File count exceeds limit (${VFS_LIMITS.MAX_FILE_COUNT})`,
+          });
+        }
+
+        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+        const existingFiles = parseFilesJson(project.filesJson);
+        const nextFiles: Record<string, string> = {};
+        const changedFiles: string[] = [];
+
+        for (const [rawPath, content] of entries) {
+          const normalized = normalizeVfsPath(rawPath);
+          if (!normalized.ok) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: normalized.error });
+          }
+          if (Buffer.byteLength(content, 'utf8') > VFS_LIMITS.MAX_FILE_BYTES) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: `File exceeds 100KB limit: ${normalized.path}`,
+            });
+          }
+          // Preserve protected system files unconditionally
+          if (PROTECTED_FILES.has(normalized.path) && existingFiles[normalized.path]) {
+            nextFiles[normalized.path] = existingFiles[normalized.path]!;
+            continue;
+          }
+          nextFiles[normalized.path] = content;
+          if (existingFiles[normalized.path] !== content) {
+            changedFiles.push(normalized.path);
+          }
+        }
+
+        // Also record deleted paths
+        for (const oldPath of Object.keys(existingFiles)) {
+          if (nextFiles[oldPath] === undefined) {
+            if (PROTECTED_FILES.has(oldPath)) {
+              nextFiles[oldPath] = existingFiles[oldPath]!;
+            } else {
+              changedFiles.push(oldPath);
+            }
+          }
+        }
+
+        const nextVersion = project.currentVersion + 1;
+        const versionTitle =
+          input.title ||
+          (changedFiles.length > 0
+            ? `手动编辑 ${changedFiles.slice(0, 2).join(', ')}`
+            : '手动保存快照');
+
+        await prisma.$transaction(async (tx) => {
+          await tx.projectVersion.create({
+            data: {
+              projectId: project.id,
+              versionNumber: nextVersion,
+              title: versionTitle,
+              filesJson: JSON.stringify(nextFiles),
+              changedFilesJson: JSON.stringify(changedFiles),
+            },
+          });
+
+          await tx.project.update({
+            where: { id: project.id },
+            data: {
+              filesJson: JSON.stringify(nextFiles),
+              currentVersion: nextVersion,
+            },
+          });
+        });
+
+        return {
+          projectId: project.id,
+          forked,
+          versionNumber: nextVersion,
+          title: versionTitle,
+          changedFiles,
+        };
+      }),
+  }),
+
+  version: router({
+    list: publicProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ input }) => {
+        const versions = await prisma.projectVersion.findMany({
+          where: { projectId: input.projectId },
+          orderBy: { versionNumber: 'desc' },
+        });
+        return versions.map((v) => ({
+          id: v.id,
+          versionNumber: v.versionNumber,
+          title: v.title,
+          changedFiles: parseStringArrayJson(v.changedFilesJson),
+          createdAt: v.createdAt.toISOString(),
+        }));
+      }),
+
+    get: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), versionNumber: z.number().int().positive() }))
+      .query(async ({ input }) => {
+        const version = await prisma.projectVersion.findUnique({
+          where: {
+            projectId_versionNumber: {
+              projectId: input.projectId,
+              versionNumber: input.versionNumber,
+            },
+          },
+        });
+        if (!version) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Version not found' });
+        }
+        return {
+          id: version.id,
+          versionNumber: version.versionNumber,
+          title: version.title,
+          files: parseFilesJson(version.filesJson),
+          changedFiles: parseStringArrayJson(version.changedFilesJson),
+          createdAt: version.createdAt.toISOString(),
+        };
+      }),
+
+    rollback: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          targetVersion: z.number().int().positive(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+
+        const target = await prisma.projectVersion.findUnique({
+          where: {
+            projectId_versionNumber: {
+              projectId: project.id,
+              versionNumber: input.targetVersion,
+            },
+          },
+        });
+        if (!target) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: `Version v${input.targetVersion} not found`,
+          });
+        }
+
+        const nextVersion = project.currentVersion + 1;
+        const targetFiles = parseFilesJson(target.filesJson);
+        const title = `回滚至 v${input.targetVersion} (${target.title})`;
+
+        await prisma.$transaction(async (tx) => {
+          await tx.projectVersion.create({
+            data: {
+              projectId: project.id,
+              versionNumber: nextVersion,
+              title,
+              filesJson: target.filesJson,
+              changedFilesJson: JSON.stringify(Object.keys(targetFiles)),
+            },
+          });
+
+          await tx.project.update({
+            where: { id: project.id },
+            data: {
+              filesJson: target.filesJson,
+              currentVersion: nextVersion,
+            },
+          });
+
+          await tx.message.create({
+            data: {
+              projectId: project.id,
+              role: 'assistant',
+              agentRole: 'engineer',
+              content: `已将工作区回滚至历史版本 **v${input.targetVersion}**，并生成新快照 **v${nextVersion}**。`,
+              versionNumber: nextVersion,
+            },
+          });
+        });
+
+        return {
+          projectId: project.id,
+          forked,
+          versionNumber: nextVersion,
+          files: targetFiles,
+          title,
+        };
+      }),
+  }),
+
+  deployment: router({
+    get: publicProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({ where: { projectId: input.projectId } });
+        if (!dep) return null;
+        return {
+          id: dep.id,
+          projectId: dep.projectId,
+          slug: dep.slug,
+          versionNumber: dep.versionNumber,
+          publishedAt: dep.publishedAt.toISOString(),
+          updatedAt: dep.updatedAt.toISOString(),
+        };
+      }),
+
+    publish: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+        const existing = await prisma.deployment.findUnique({ where: { projectId: project.id } });
+
+        const dep = existing
+          ? await prisma.deployment.update({
+              where: { projectId: project.id },
+              data: {
+                versionNumber: project.currentVersion,
+                filesJson: project.filesJson,
+              },
+            })
+          : await prisma.deployment.create({
+              data: {
+                projectId: project.id,
+                slug: generateDeploySlug(project.name),
+                versionNumber: project.currentVersion,
+                filesJson: project.filesJson,
+              },
+            });
+
+        return {
+          projectId: project.id,
+          forked,
+          slug: dep.slug,
+          versionNumber: dep.versionNumber,
+          publishedAt: dep.publishedAt.toISOString(),
+          updatedAt: dep.updatedAt.toISOString(),
+        };
+      }),
+
+    getBySlug: publicProcedure
+      .input(z.object({ slug: z.string().min(1) }))
+      .query(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({
+          where: { slug: input.slug },
+          include: {
+            project: {
+              select: {
+                id: true,
+                name: true,
+                description: true,
+              },
+            },
+          },
+        });
+        if (!dep) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Published application not found' });
+        }
+        return {
+          id: dep.id,
+          slug: dep.slug,
+          projectId: dep.projectId,
+          projectName: dep.project.name,
+          description: dep.project.description,
+          versionNumber: dep.versionNumber,
+          files: parseFilesJson(dep.filesJson),
+          publishedAt: dep.publishedAt.toISOString(),
+          updatedAt: dep.updatedAt.toISOString(),
+        };
+      }),
+
+    forkFromShare: publicProcedure
+      .input(z.object({ slug: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({ where: { slug: input.slug } });
+        if (!dep) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Deployment not found' });
+        }
+        const frozenFiles = parseFilesJson(dep.filesJson);
+        const forked = await forkProjectForOwner(dep.projectId, input.ownerToken, frozenFiles);
+        return { projectId: forked.id, name: forked.name };
+      }),
+  }),
+
+  appData: router({
+    summary: publicProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ input }) => {
+        const grouped = await prisma.appRecord.groupBy({
+          by: ['collection'],
+          where: { projectId: input.projectId },
+          _count: { id: true },
+          orderBy: { collection: 'asc' },
+        });
+        const collections = grouped.map((g) => ({
+          name: g.collection,
+          count: g._count.id,
+        }));
+        const totalRecords = collections.reduce((acc, c) => acc + c.count, 0);
+        return { collections, totalRecords };
+      }),
+
+    list: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), collection: z.string().min(1) }))
+      .query(async ({ input }) => {
+        if (!isValidCollectionName(input.collection)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid collection name' });
+        }
+        const rows = await prisma.appRecord.findMany({
+          where: { projectId: input.projectId, collection: input.collection },
+          orderBy: { createdAt: 'desc' },
+        });
+        return rows.map((r) => ({
+          id: r.id,
+          collection: r.collection,
+          data: parseJsonSafe<Record<string, unknown>>(r.dataJson, {}),
+          createdAt: r.createdAt.toISOString(),
+          updatedAt: r.updatedAt.toISOString(),
+        }));
+      }),
+
+    create: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          collection: z.string().min(1),
+          data: z.record(z.string(), z.unknown()),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        if (!isValidCollectionName(input.collection)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid collection name' });
+        }
+        const serialized = JSON.stringify(input.data);
+        if (Buffer.byteLength(serialized, 'utf8') > APP_DATA_LIMITS.MAX_RECORD_BYTES) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Record exceeds 16KB limit' });
+        }
+        const count = await prisma.appRecord.count({ where: { projectId: input.projectId } });
+        if (count >= APP_DATA_LIMITS.MAX_RECORDS_PER_PROJECT) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Project record limit (500) reached',
+          });
+        }
+        const created = await prisma.appRecord.create({
+          data: {
+            projectId: input.projectId,
+            collection: input.collection,
+            dataJson: serialized,
+          },
+        });
+        return {
+          id: created.id,
+          collection: created.collection,
+          data: input.data,
+          createdAt: created.createdAt.toISOString(),
+          updatedAt: created.updatedAt.toISOString(),
+        };
+      }),
+
+    remove: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), id: z.string().min(1) }))
+      .mutation(async ({ input }) => {
+        await prisma.appRecord.deleteMany({
+          where: { id: input.id, projectId: input.projectId },
+        });
+        return { ok: true };
+      }),
+
+    clearCollection: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), collection: z.string().min(1) }))
+      .mutation(async ({ input }) => {
+        const res = await prisma.appRecord.deleteMany({
+          where: { projectId: input.projectId, collection: input.collection },
+        });
+        return { deleted: res.count };
+      }),
+  }),
+});
+
+export type AppRouter = typeof appRouter;

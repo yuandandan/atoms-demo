@@ -1,0 +1,84 @@
+import { serve } from '@hono/node-server';
+import { trpcServer } from '@hono/trpc-server';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { env } from './config.js';
+import { prisma } from './db.js';
+import { logError, logInfo, requestLogger } from './middleware/logger.js';
+import { appRouter } from './routers/index.js';
+import { appDataRoutes } from './routes/app-data.js';
+import { chatRoutes } from './routes/chat.js';
+import { ensureExampleProjectsSeeded } from './services/project-service.js';
+
+export type { AppRouter } from './routers/index.js';
+
+export const app = new Hono();
+
+app.use(
+  '*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Owner-Token'],
+    maxAge: 86400,
+  }),
+);
+
+app.use('*', requestLogger);
+
+app.get('/api/health', async (c) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return c.json({
+      ok: true,
+      service: 'atoms-demo-server',
+      model: env.deepseekModel,
+      llmConfigured: Boolean(env.deepseekApiKey),
+      agentMaxSteps: env.agentMaxSteps,
+      agentTimeoutMs: env.agentTimeoutMs,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    logError('health_check_failed', err);
+    return c.json({ ok: false, error: 'Database unavailable' }, 503);
+  }
+});
+
+app.use(
+  '/trpc/*',
+  trpcServer({
+    router: appRouter,
+  }),
+);
+
+app.route('/api/app-data', appDataRoutes);
+app.route('/api/chat', chatRoutes);
+
+app.onError((err, c) => {
+  logError('unhandled_server_error', err, { path: c.req.path, method: c.req.method });
+  return c.json({ error: err.message || 'Internal server error' }, 500);
+});
+
+async function bootstrap() {
+  await ensureExampleProjectsSeeded();
+
+  serve(
+    {
+      fetch: app.fetch,
+      port: env.port,
+    },
+    (info) => {
+      logInfo('server_started', {
+        port: info.port,
+        model: env.deepseekModel,
+        agentMaxSteps: env.agentMaxSteps,
+        agentTimeoutMs: env.agentTimeoutMs,
+      });
+    },
+  );
+}
+
+bootstrap().catch((err) => {
+  logError('server_bootstrap_failed', err);
+  process.exit(1);
+});
