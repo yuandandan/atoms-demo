@@ -18,7 +18,7 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MarkdownText } from './MarkdownText';
 import { formatDuration, formatLiveElapsed, formatStepDuration } from './format-time';
 
@@ -89,21 +89,70 @@ function StepTypeIcon({ step }: { step: MessageStep }) {
   }
 }
 
-function extractCleanPreview(text: string): string {
+function cleanInlineMarkdown(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]*$/g, ' ')
     .replace(/[#*`>_]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function extractCleanPreview(text: string): string {
+  return cleanInlineMarkdown(text);
+}
+
+/**
+ * Extracts the latest meaningful line / sentence so streaming thinking rows
+ * continuously reflect real-time progress instead of staying stuck on line 1.
+ */
+function extractLatestLinePreview(text: string): string {
+  const withoutCode = text.replace(/```[\s\S]*?```/g, '\n').replace(/```[\s\S]*$/g, '\n');
+  const lines = withoutCode
+    .split(/\r?\n/)
+    .map((line) => cleanInlineMarkdown(line))
+    .filter((line) => line.length > 0);
+
+  if (lines.length === 0) return '';
+
+  let latest = lines[lines.length - 1]!;
+  // If the brand-new trailing line only has a few tokens so far, merge with previous line to avoid jitter
+  if (latest.length < 12 && lines.length >= 2) {
+    latest = `${lines[lines.length - 2]} ${latest}`.trim();
+  }
+
+  // If the latest paragraph is a long wall of text without newlines, pick its latest sentence(s)
+  if (latest.length > 120) {
+    const sentences = latest
+      .split(/(?<=[。！？.!?；;])\s*/u)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (sentences.length >= 2) {
+      let tail = sentences[sentences.length - 1]!;
+      if (tail.length < 24) {
+        tail = `${sentences[sentences.length - 2]} ${tail}`.trim();
+      }
+      latest = tail;
+    }
+  }
+
+  return latest;
 }
 
 function buildStepPreviewText(step: MessageStep): string {
   if (step.type === 'compaction') {
     return step.summary || extractCleanPreview(step.content || '') || '已归档早期对话上下文';
   }
-  if (step.type === 'thinking' || step.type === 'plan') {
-    const clean = extractCleanPreview(step.content || '');
-    return clean || '正在整理思路...';
+  if (step.type === 'thinking') {
+    const latest = extractLatestLinePreview(step.content || '');
+    return latest || '正在整理思路...';
+  }
+  if (step.type === 'plan') {
+    const clean =
+      step.status === 'running'
+        ? extractLatestLinePreview(step.content || '')
+        : extractCleanPreview(step.content || '');
+    return clean || '正在拆解架构与数据模型...';
   }
   const target = step.filePath || step.argsSummary || '';
   if (step.toolName === 'writeFile' && step.summary) {
@@ -252,6 +301,19 @@ function ImageSearchResultGrid({ images }: { images: ImageSearchResult[] }) {
 }
 
 function StepDetailDrawer({ step }: { step: MessageStep }) {
+  const drawerScrollRef = useRef<HTMLDivElement>(null);
+  const drawerAutoFollowRef = useRef(true);
+  const contentLength = step.content?.length ?? 0;
+
+  useEffect(() => {
+    if (step.status !== 'running' || !drawerAutoFollowRef.current) return;
+    if (contentLength < 0) return;
+    const el = drawerScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [step.status, contentLength]);
+
   if (step.type === 'thinking' || step.type === 'plan' || step.type === 'compaction') {
     return (
       <div
@@ -259,6 +321,11 @@ function StepDetailDrawer({ step }: { step: MessageStep }) {
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div
+          ref={drawerScrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            drawerAutoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+          }}
           className="rounded-lg px-3 py-2.5 max-h-64 overflow-y-auto trace-scroll min-w-0 max-w-full"
           style={{
             backgroundColor: 'var(--bg-code)',
@@ -414,12 +481,27 @@ export function ExecutionTrace({
   const [listOpen, setListOpen] = useState(true);
   const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
   const [liveSeconds, setLiveSeconds] = useState(0);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+  const autoFollowRef = useRef(true);
+
+  const lastStep = steps[steps.length - 1];
+  const scrollSignal = `${steps.length}:${lastStep?.id ?? ''}:${lastStep?.status ?? ''}:${lastStep?.content?.length ?? 0}:${lastStep?.summary ?? ''}`;
 
   useEffect(() => {
     if (isStreaming) {
       setTraceOpen(true);
+      autoFollowRef.current = true;
     }
   }, [isStreaming]);
+
+  useEffect(() => {
+    if (!isStreaming || !traceOpen || !listOpen || !autoFollowRef.current) return;
+    if (!scrollSignal) return;
+    const el = listScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [isStreaming, traceOpen, listOpen, scrollSignal]);
 
   useEffect(() => {
     if (!isStreaming || !startedAt) return;
@@ -498,7 +580,14 @@ export function ExecutionTrace({
 
           {/* Vertical scrollable trace entries */}
           {listOpen && steps.length > 0 && (
-            <div className="mt-1 max-h-[290px] overflow-y-auto trace-scroll pr-1 space-y-0.5 min-w-0 max-w-full">
+            <div
+              ref={listScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                autoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+              }}
+              className="mt-1 max-h-[290px] overflow-y-auto trace-scroll pr-1 space-y-0.5 min-w-0 max-w-full"
+            >
               {steps.map((step) => {
                 const isExpanded = Boolean(expandedStepIds[step.id]);
                 const expandable = hasExpandableDetail(step);
@@ -536,7 +625,12 @@ export function ExecutionTrace({
                             className={`text-[12.5px] truncate flex-1 min-w-0 ${
                               step.type === 'tool' ? 'font-mono text-[12px]' : ''
                             }`}
-                            style={{ color: 'var(--text-muted)' }}
+                            style={{
+                              color:
+                                step.status === 'running'
+                                  ? 'var(--text-secondary)'
+                                  : 'var(--text-muted)',
+                            }}
                           >
                             {previewText}
                           </span>
