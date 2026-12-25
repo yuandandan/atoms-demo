@@ -9,6 +9,13 @@ import {
 import { tool } from 'ai';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
+import { searchStockImages } from '../services/image-search.js';
+
+const PROVIDER_DISPLAY_NAME: Record<'unsplash' | 'pexels' | 'wikimedia', string> = {
+  unsplash: 'Unsplash',
+  pexels: 'Pexels',
+  wikimedia: 'Wikimedia',
+};
 
 const MAX_CODE_PREVIEW_CHARS = 8000;
 const MAX_DIFF_SEGMENT_CHARS = 4000;
@@ -466,11 +473,118 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
     },
   });
 
+  const searchImages = tool({
+    description:
+      'Search real, verified stock photography URLs (Unsplash / Pexels / Wikimedia Commons). Always use this tool whenever the web app needs real photos (hero banners, food, products, interiors, portraits, landscapes) instead of guessing or fabricating URLs.',
+    parameters: z.object({
+      query: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe(
+          'Concise 2-4 word English photographic search query, e.g. "sourdough bread" or "pour over coffee"',
+        ),
+      count: z
+        .number()
+        .int()
+        .min(1)
+        .max(6)
+        .optional()
+        .describe('Number of photos to return (1-6, default 4)'),
+      orientation: z
+        .enum(['landscape', 'portrait', 'squarish'])
+        .optional()
+        .describe('Preferred aspect orientation for the photos'),
+    }),
+    execute: async ({ query, count = 4, orientation }) => {
+      const startedAt = Date.now();
+      const toolCallId = `tc_${nanoid(8)}`;
+      const trimmedQuery = query.trim();
+
+      callbacks.onToolStart({
+        toolCallId,
+        name: 'searchImages',
+        label: '搜索图片',
+        argsSummary: `"${trimmedQuery}"`,
+        detail: {
+          kind: 'images',
+          query: trimmedQuery,
+        },
+      });
+
+      const result = await searchStockImages({
+        query: trimmedQuery,
+        count,
+        orientation,
+      });
+
+      const providerLabel = PROVIDER_DISPLAY_NAME[result.provider];
+      const durationMs = Math.max(1, Date.now() - startedAt);
+
+      if (!result.ok || result.images.length === 0) {
+        const errorMsg = result.error || '未找到匹配的高清实拍图片';
+        callbacks.onToolEnd({
+          toolCallId,
+          name: 'searchImages',
+          ok: false,
+          summary: `未找到结果 · ${providerLabel}`,
+          durationMs,
+          detail: {
+            kind: 'images',
+            query: trimmedQuery,
+            provider: result.provider,
+            images: [],
+            errorMessage: errorMsg,
+          },
+        });
+        return {
+          ok: false,
+          provider: result.provider,
+          query: trimmedQuery,
+          images: [],
+          error: errorMsg,
+          hint: 'Try a simpler 1-2 word English subject query (e.g. "bread" or "coffee").',
+        };
+      }
+
+      const summary = `${result.images.length} 张 · ${providerLabel}`;
+      callbacks.onToolEnd({
+        toolCallId,
+        name: 'searchImages',
+        ok: true,
+        summary,
+        durationMs,
+        detail: {
+          kind: 'images',
+          query: trimmedQuery,
+          provider: result.provider,
+          images: result.images,
+        },
+      });
+
+      return {
+        ok: true,
+        provider: result.provider,
+        query: trimmedQuery,
+        count: result.images.length,
+        images: result.images.map((img) => ({
+          url: img.url,
+          alt: img.alt,
+          width: img.width,
+          height: img.height,
+          author: img.author,
+          source: img.source,
+        })),
+      };
+    },
+  });
+
   return {
     listFiles,
     readFile,
     writeFile,
     replaceInFile,
     deleteFile,
+    searchImages,
   };
 }

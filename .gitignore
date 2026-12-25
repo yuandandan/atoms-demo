@@ -24,6 +24,10 @@ apps/web/.env
 *.db-shm
 apps/server/prisma/*.db*
 
+# User uploaded images (runtime data)
+data/uploads/
+apps/server/data/uploads/
+
 # Logs & OS
 *.log
 .DS_Store

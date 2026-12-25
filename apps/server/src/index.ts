@@ -2,12 +2,13 @@ import { serve } from '@hono/node-server';
 import { trpcServer } from '@hono/trpc-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { env } from './config.js';
+import { env, getEffectiveImageSearchProvider } from './config.js';
 import { prisma } from './db.js';
 import { logError, logInfo, requestLogger } from './middleware/logger.js';
 import { appRouter } from './routers/index.js';
 import { appDataRoutes } from './routes/app-data.js';
 import { chatRoutes } from './routes/chat.js';
+import { uploadRoutes } from './routes/uploads.js';
 import { ensureExampleProjectsSeeded } from './services/project-service.js';
 
 export type { AppRouter } from './routers/index.js';
@@ -33,6 +34,8 @@ app.get('/api/config', (c) => {
     twoStagePlanner: true,
     agentMaxSteps: env.agentMaxSteps,
     llmConfigured: Boolean(env.deepseekApiKey),
+    visionEnabled: true,
+    imageSearchProvider: getEffectiveImageSearchProvider(),
   });
 });
 
@@ -63,6 +66,7 @@ app.use(
 
 app.route('/api/app-data', appDataRoutes);
 app.route('/api/chat', chatRoutes);
+app.route('/api/uploads', uploadRoutes);
 
 app.onError((err, c) => {
   logError('unhandled_server_error', err, { path: c.req.path, method: c.req.method });

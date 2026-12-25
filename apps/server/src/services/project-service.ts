@@ -4,6 +4,7 @@ import { EXAMPLE_PROJECTS, createStarterFiles } from '../agent/template.js';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logInfo } from '../middleware/logger.js';
+import { copyProjectUploads, rewriteAttachmentUrlsForFork } from './upload-service.js';
 
 export const SYSTEM_OWNER_TOKEN = '__atoms_system_examples__';
 
@@ -177,8 +178,8 @@ export async function forkProjectForOwner(
   const filesToUse = overrideFiles ?? parseFilesJson(source.filesJson);
   const newName = customName?.trim() || `${source.name} (副本)`;
 
-  return prisma.$transaction(async (tx) => {
-    const forked = await tx.project.create({
+  const forked = await prisma.$transaction(async (tx) => {
+    const created = await tx.project.create({
       data: {
         ownerToken: targetOwnerToken,
         name: newName,
@@ -193,7 +194,7 @@ export async function forkProjectForOwner(
     if (source.versions.length > 0) {
       await tx.projectVersion.createMany({
         data: source.versions.map((v) => ({
-          projectId: forked.id,
+          projectId: created.id,
           versionNumber: v.versionNumber,
           title: v.title,
           filesJson: v.filesJson,
@@ -203,7 +204,7 @@ export async function forkProjectForOwner(
     } else {
       await tx.projectVersion.create({
         data: {
-          projectId: forked.id,
+          projectId: created.id,
           versionNumber: 1,
           title: 'Fork 初始化快照',
           filesJson: JSON.stringify(filesToUse),
@@ -215,11 +216,12 @@ export async function forkProjectForOwner(
     if (source.messages.length > 0) {
       await tx.message.createMany({
         data: source.messages.map((m) => ({
-          projectId: forked.id,
+          projectId: created.id,
           role: m.role,
           agentRole: m.agentRole,
           content: m.content,
           stepsJson: m.stepsJson,
+          attachmentsJson: rewriteAttachmentUrlsForFork(m.attachmentsJson, source.id, created.id),
           versionNumber: m.versionNumber,
           durationMs: m.durationMs,
           model: m.model,
@@ -231,15 +233,30 @@ export async function forkProjectForOwner(
     if (source.appRecords.length > 0) {
       await tx.appRecord.createMany({
         data: source.appRecords.map((r) => ({
-          projectId: forked.id,
+          projectId: created.id,
           collection: r.collection,
           dataJson: r.dataJson,
         })),
       });
     }
 
-    return forked;
+    return created;
   });
+
+  await copyProjectUploads(source.id, forked.id);
+
+  // Also rewrite any /api/uploads/<sourceId>/ references inside the forked project's files
+  const srcPrefix = `/api/uploads/${source.id}/`;
+  const dstPrefix = `/api/uploads/${forked.id}/`;
+  if (forked.filesJson.includes(srcPrefix)) {
+    const rewrittenFilesJson = forked.filesJson.split(srcPrefix).join(dstPrefix);
+    await prisma.project.update({
+      where: { id: forked.id },
+      data: { filesJson: rewrittenFilesJson },
+    });
+  }
+
+  return forked;
 }
 
 /**

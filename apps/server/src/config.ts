@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ImageSearchProvider } from '@atoms-demo/shared';
 import dotenv from 'dotenv';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,16 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+export type ImageSearchProviderPreference = 'auto' | ImageSearchProvider;
+
+function parseImageSearchProvider(raw: string | undefined): ImageSearchProviderPreference {
+  const normalized = (raw ?? 'auto').trim().toLowerCase();
+  if (normalized === 'unsplash' || normalized === 'pexels' || normalized === 'wikimedia') {
+    return normalized;
+  }
+  return 'auto';
+}
+
 export const env = {
   port: parsePositiveInt(process.env.SERVER_PORT ?? process.env.PORT, 3001),
   databaseUrl: process.env.DATABASE_URL ?? 'file:./dev.db',
@@ -28,4 +39,26 @@ export const env = {
   agentMaxSteps: parsePositiveInt(process.env.AGENT_MAX_STEPS, 50),
   agentTimeoutMs: parsePositiveInt(process.env.AGENT_TIMEOUT_MS, 300_000),
   rateLimitMaxPerHour: parsePositiveInt(process.env.RATE_LIMIT_MAX_PER_HOUR, 60),
+  unsplashAccessKey: (process.env.UNSPLASH_ACCESS_KEY ?? '').trim(),
+  pexelsApiKey: (process.env.PEXELS_API_KEY ?? '').trim(),
+  imageSearchProvider: parseImageSearchProvider(process.env.IMAGE_SEARCH_PROVIDER),
+  uploadsDir: path.join(serverRoot, 'data', 'uploads'),
 } as const;
+
+/**
+ * Returns the primary stock image search provider currently active given env configuration.
+ */
+export function getEffectiveImageSearchProvider(): ImageSearchProvider {
+  if (env.imageSearchProvider === 'unsplash' && env.unsplashAccessKey) {
+    return 'unsplash';
+  }
+  if (env.imageSearchProvider === 'pexels' && env.pexelsApiKey) {
+    return 'pexels';
+  }
+  if (env.imageSearchProvider === 'wikimedia') {
+    return 'wikimedia';
+  }
+  if (env.unsplashAccessKey) return 'unsplash';
+  if (env.pexelsApiKey) return 'pexels';
+  return 'wikimedia';
+}

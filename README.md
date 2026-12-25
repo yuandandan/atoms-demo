@@ -8,8 +8,10 @@
 
 - **免登录匿名隔离 & 预置高颜值示例项目**：首次打开自动分配浏览器持久化 `owner_token`，内置 2 个自带真实云端初始数据的多文件示例应用（**Kōhī 精品咖啡馆预约系统**、**Pulse 敏捷任务看板**）；访客在示例项目发消息、改代码或发布时自动**静默 Fork** 至个人工作区，零污染原示例。
 - **两阶段服务端 Agent 引擎 + AG-UI 风格 SSE 事件流**：
-  - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS 工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
-  - 5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）：拦截 `../` 路径穿越、禁止篡改受保护底座文件（`src/lib/preview-bridge.ts`、`src/lib/db.ts`）、禁止删除入口文件、单文件 ≤ 100KB、总文件数 ≤ 50。
+  - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS + 搜图工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
+  - **6 个内置工具**：5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）+ 1 个真实图库搜索工具（`searchImages`）：拦截 `../` 路径穿越、禁止篡改受保护底座文件（`src/lib/preview-bridge.ts`、`src/lib/db.ts`）、禁止删除入口文件、单文件 ≤ 100KB、总文件数 ≤ 50。
+  - **多模态图片上传交互**：聊天框支持点击选图、`Cmd/Ctrl+V` 粘贴剪贴板图片与拖拽上传（支持 PNG/JPG/WebP/GIF，单张 ≤ 5MB，最多 4 张），支持带图空文本发送、消息气泡内缩略图 + Lightbox 大图预览与刷新持久还原；图片通过 `POST /api/uploads` 落盘，同时注入 Planner / Engineer 多模态上下文，并经宿主 `postMessage` 桥接支持将用户上传图片直接安全嵌入 Sandpack 预览与 `/share/:slug` 页面。
+  - **开箱即用 `searchImages` 真实配图工具**：配置 `UNSPLASH_ACCESS_KEY` 或 `PEXELS_API_KEY` 时自动走对应官方图库 API；零配置无 Key 时自动无感降级至免费稳定的 Wikimedia Commons 高清摄影搜索，执行轨迹中可展开缩略图画廊并一键复制链接，彻底杜绝 AI 编造 404 裂图。
   - 宽松可配置步数上限（`AGENT_MAX_STEPS=50`）与超时保护（`AGENT_TIMEOUT_MS=300000`），前端随时点击 `Stop` 立即通过 `AbortController` 中止服务端流。
 - **迷你「Atoms Cloud」数据底座 + Database 面板**：
   - 后端基于 `app_records` 表提供 REST（`/api/app-data/:projectId/:collection`）与 tRPC 管理接口，内置记录体积（≤ 16KB）与容量（≤ 500 条/项目）防护。
@@ -119,6 +121,11 @@ DATABASE_URL="file:./dev.db"
 AGENT_MAX_STEPS=50
 AGENT_TIMEOUT_MS=300000
 RATE_LIMIT_MAX_PER_HOUR=60
+
+# 图库搜索配置（可选：未配置 Key 时自动无感兜底至免费 Wikimedia Commons）
+IMAGE_SEARCH_PROVIDER=auto
+UNSPLASH_ACCESS_KEY=
+PEXELS_API_KEY=
 ```
 
 ### 2. 安装依赖、初始化 SQLite 数据库并启动
@@ -156,13 +163,13 @@ atoms-demo/
 │   │       ├── config.ts           # 环境变量加载与校验
 │   │       ├── db.ts               # Prisma 客户端与安全 JSON 工具
 │   │       ├── agent/
-│   │       │   ├── orchestrator.ts # 两阶段 Agent (Planner -> Engineer) 与原子落库
-│   │       │   ├── tools.ts        # 5 个 VFS 文件工具 + 路径/容量安全边界
-│   │       │   ├── prompts.ts      # Planner & Engineer System Prompt（含 UI 规范与 db SDK 约定）
+│   │       │   ├── orchestrator.ts # 两阶段多模态 Agent (Planner -> Engineer) 与原子落库
+│   │       │   ├── tools.ts        # 5 个 VFS 文件工具 + searchImages 搜图工具
+│   │       │   ├── prompts.ts      # Planner & Engineer System Prompt（含 UI 规范、搜图与 db SDK 约定）
 │   │       │   └── template.ts     # Starter Template + 2 个内置示例项目与真实初始记录
 │   │       ├── routers/index.ts    # tRPC 路由 (project / version / deployment / appData)
-│   │       ├── routes/             # /api/chat (SSE) & /api/app-data (REST)
-│   │       ├── services/           # 幂等 Seed、静默 Fork、Slug 生成
+│   │       ├── routes/             # /api/chat (SSE)、/api/uploads (图片上传) & /api/app-data (REST)
+│   │       ├── services/           # 幂等 Seed、静默 Fork、图片存储与多级图库搜索 (Unsplash/Pexels/Wikimedia)
 │   │       └── middleware/         # IP 限流与结构化 JSON 请求日志
 │   └── web/                        # Vite 6 + React 19 + Tailwind v4 + Zustand + CodeMirror 6 + Sandpack
 │       └── src/

@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   FileMap,
   MessageStep,
   PreviewErrorInfo,
@@ -25,6 +26,7 @@ export interface StreamingState {
   steps: MessageStep[];
   error: string | null;
   lastUserPrompt: string | null;
+  lastUserAttachments: ChatAttachment[];
 }
 
 const INITIAL_STREAMING: StreamingState = {
@@ -40,6 +42,7 @@ const INITIAL_STREAMING: StreamingState = {
   steps: [],
   error: null,
   lastUserPrompt: null,
+  lastUserAttachments: [],
 };
 
 function readInitialTheme(): ThemeMode {
@@ -89,7 +92,7 @@ interface WorkspaceStore {
   bumpPreviewNonce: () => void;
   setSystemConfig: (config: SystemConfigInfo) => void;
 
-  startStreaming: (userPrompt: string) => void;
+  startStreaming: (userPrompt: string, attachments?: ChatAttachment[]) => void;
   setStreamingRunMeta: (runId: string, model?: string, startedAt?: string) => void;
   setStreamingStage: (agent: 'planner' | 'engineer', label: string) => void;
   appendReasoningDelta: (agent: 'planner' | 'engineer', stepId: string, delta: string) => void;
@@ -207,7 +210,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   bumpPreviewNonce: () => set((state) => ({ previewNonce: state.previewNonce + 1 })),
   setSystemConfig: (systemConfig) => set({ systemConfig }),
 
-  startStreaming: (userPrompt) => {
+  startStreaming: (userPrompt, attachments = []) => {
     const now = Date.now();
     set({
       streaming: {
@@ -217,6 +220,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
         userMessageCreatedAt: new Date(now).toISOString(),
         stageLabel: '正在连接智能体引擎...',
         lastUserPrompt: userPrompt,
+        lastUserAttachments: attachments,
       },
     });
   },

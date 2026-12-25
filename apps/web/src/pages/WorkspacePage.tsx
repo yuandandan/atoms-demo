@@ -1,4 +1,10 @@
-import type { ChatRequest, PreviewErrorInfo, SseEvent, SystemConfigInfo } from '@atoms-demo/shared';
+import type {
+  ChatAttachment,
+  ChatRequest,
+  PreviewErrorInfo,
+  SseEvent,
+  SystemConfigInfo,
+} from '@atoms-demo/shared';
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -334,7 +340,7 @@ export function WorkspacePage() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      startStreaming(req.message);
+      startStreaming(req.message, req.attachments);
       setPreviewingVersion(null);
       if (req.selectedElement) {
         setSelectedElement(null);
@@ -458,7 +464,7 @@ export function WorkspacePage() {
     ],
   );
 
-  function handleSendMessage(text: string) {
+  function handleSendMessage(text: string, attachments?: ChatAttachment[]) {
     if (!currentProject) return;
     const req: ChatRequest = {
       projectId: currentProject.id,
@@ -466,6 +472,7 @@ export function WorkspacePage() {
       message: text,
       mode: selectedElement ? 'engineer' : 'auto',
       selectedElement: selectedElement ?? undefined,
+      attachments: attachments && attachments.length > 0 ? attachments : undefined,
     };
     void executeChat(req);
   }

@@ -1,10 +1,18 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import type { ChatRequest, FileMap, MessageStep, SseEvent } from '@atoms-demo/shared';
-import { generateText, streamText } from 'ai';
+import {
+  type ChatAttachment,
+  type ChatRequest,
+  DEFAULT_IMAGE_ONLY_PROMPT,
+  type FileMap,
+  type MessageStep,
+  type SseEvent,
+} from '@atoms-demo/shared';
+import { type CoreMessage, type ImagePart, type TextPart, generateText, streamText } from 'ai';
 import { nanoid } from 'nanoid';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logError, logInfo } from '../middleware/logger.js';
+import { readUploadedImageByUrl } from '../services/upload-service.js';
 import { ENGINEER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT } from './prompts.js';
 import { type VfsWorkspace, createVfsTools } from './tools.js';
 
@@ -148,8 +156,18 @@ function formatWorkspaceSummary(files: FileMap): string {
     .join('\n');
 }
 
-function buildUserContextPrompt(req: ChatRequest): string {
-  const parts: string[] = [req.message.trim()];
+function buildUserContextPrompt(req: ChatRequest, effectiveMessage: string): string {
+  const parts: string[] = [effectiveMessage];
+
+  if (req.attachments && req.attachments.length > 0) {
+    const lines = req.attachments.map(
+      (att, idx) =>
+        `${idx + 1}. "${att.name}" (${att.mimeType}, ${Math.max(1, Math.round(att.size / 1024))}KB) -> embeddable URL: \`${att.url}\``,
+    );
+    parts.push(
+      `\n[Attached Images (${req.attachments.length})]\n${lines.join('\n')}\nYou can inspect these attached images directly. If the user wants any of them displayed inside the generated webpage (e.g. logo, hero image, product photo, avatar), use its exact relative \`url\` in \`<img src="..." />\`.`,
+    );
+  }
 
   if (req.selectedElement) {
     const el = req.selectedElement;
@@ -166,6 +184,31 @@ function buildUserContextPrompt(req: ChatRequest): string {
   }
 
   return parts.join('\n');
+}
+
+async function loadAttachmentImageParts(
+  attachments: ChatAttachment[] | undefined,
+): Promise<ImagePart[]> {
+  if (!attachments || attachments.length === 0) return [];
+  const parts: ImagePart[] = [];
+  for (const att of attachments) {
+    const loaded = await readUploadedImageByUrl(att.url);
+    if (!loaded) continue;
+    parts.push({
+      type: 'image',
+      image: loaded.buffer,
+      mimeType: loaded.mimeType,
+    });
+  }
+  return parts;
+}
+
+function buildMultimodalUserContent(
+  text: string,
+  imageParts: ImagePart[],
+): string | Array<TextPart | ImagePart> {
+  if (imageParts.length === 0) return text;
+  return [{ type: 'text', text }, ...imageParts];
 }
 
 export interface RunAgentOptions {
@@ -210,10 +253,12 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     startedAt: new Date(startedAt).toISOString(),
   });
 
+  const effectiveUserMessage = request.message.trim() || DEFAULT_IMAGE_ONLY_PROMPT;
+
   // Fire concurrent auto-renaming for unnamed / default projects
   const shouldRename = !project.isExample && isDefaultProjectName(project.name);
   const renamePromise = shouldRename
-    ? autoRenameProject(projectId, project.name, request.message.trim(), emit)
+    ? autoRenameProject(projectId, project.name, effectiveUserMessage, emit)
     : Promise.resolve();
 
   // Compose combined abort signal (client abort + server timeout)
@@ -233,8 +278,9 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     changedFiles: new Set<string>(),
   };
 
-  const userPromptWithContext = buildUserContextPrompt(request);
-  const recentHistory = project.messages.slice(-8).map((m) => ({
+  const attachmentImageParts = await loadAttachmentImageParts(request.attachments);
+  const userPromptWithContext = buildUserContextPrompt(request, effectiveUserMessage);
+  const recentHistory: CoreMessage[] = project.messages.slice(-8).map((m) => ({
     role: m.role as 'user' | 'assistant',
     content: m.content.slice(0, 1800),
   }));
@@ -306,16 +352,19 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         label: 'Planner 正在分析需求并拆解应用架构...',
       });
 
+      const plannerUserText = `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}\n\nUser request:\n${userPromptWithContext}`;
+      const plannerMessages: CoreMessage[] = [
+        ...recentHistory,
+        {
+          role: 'user',
+          content: buildMultimodalUserContent(plannerUserText, attachmentImageParts),
+        },
+      ];
+
       const plannerStream = streamText({
         model,
         system: PLANNER_SYSTEM_PROMPT,
-        messages: [
-          ...recentHistory,
-          {
-            role: 'user',
-            content: `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}\n\nUser request:\n${userPromptWithContext}`,
-          },
-        ],
+        messages: plannerMessages,
         abortSignal: combinedController.signal,
       });
 
@@ -444,18 +493,20 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       },
     });
 
-    const engineerMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+    const engineerUserText = [
+      `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}`,
+      plannerText ? `\nArchitect Plan from Planner:\n${plannerText}` : '',
+      `\nUser Request:\n${userPromptWithContext}`,
+      '\nNow execute the required file edits using the tools and then provide a concise summary.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const engineerMessages: CoreMessage[] = [
       ...recentHistory,
       {
         role: 'user',
-        content: [
-          `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}`,
-          plannerText ? `\nArchitect Plan from Planner:\n${plannerText}` : '',
-          `\nUser Request:\n${userPromptWithContext}`,
-          '\nNow execute the required file edits using the tools and then provide a concise summary.',
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        content: buildMultimodalUserContent(engineerUserText, attachmentImageParts),
       },
     ];
 
@@ -510,7 +561,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     const hasFileChanges = changedFiles.length > 0;
     const nextVersion = hasFileChanges ? project.currentVersion + 1 : undefined;
     const versionTitle = nextVersion
-      ? buildVersionTitle(request.message, request.mode, changedFiles)
+      ? buildVersionTitle(effectiveUserMessage, request.mode, changedFiles)
       : '';
 
     const finalEngineerText =
@@ -521,13 +572,18 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
 
     const userCreatedAt = new Date(startedAt);
     const assistantCreatedAt = new Date(Math.max(Date.now(), startedAt + 10));
+    const attachmentsJson =
+      request.attachments && request.attachments.length > 0
+        ? JSON.stringify(request.attachments)
+        : null;
 
     await prisma.$transaction(async (tx) => {
       await tx.message.create({
         data: {
           projectId,
           role: 'user',
-          content: request.message.trim(),
+          content: effectiveUserMessage,
+          attachmentsJson,
           createdAt: userCreatedAt,
         },
       });

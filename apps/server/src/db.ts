@@ -1,4 +1,4 @@
-import type { FileMap, MessageStep } from '@atoms-demo/shared';
+import type { ChatAttachment, FileMap, MessageStep } from '@atoms-demo/shared';
 import { PrismaClient } from '@prisma/client';
 
 const globalForPrisma = globalThis as unknown as { __atomsPrisma?: PrismaClient };
@@ -28,6 +28,10 @@ export function parseFilesJson(raw: string | null | undefined): FileMap {
 
 export function parseStepsJson(raw: string | null | undefined): MessageStep[] {
   return parseJsonSafe<MessageStep[]>(raw, []);
+}
+
+export function parseAttachmentsJson(raw: string | null | undefined): ChatAttachment[] {
+  return parseJsonSafe<ChatAttachment[]>(raw, []);
 }
 
 export function parseStringArrayJson(raw: string | null | undefined): string[] {

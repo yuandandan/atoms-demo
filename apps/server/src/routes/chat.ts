@@ -4,6 +4,7 @@ import { streamSSE } from 'hono/streaming';
 import { runAgentTurn } from '../agent/orchestrator.js';
 import { chatRateLimiter } from '../middleware/rate-limit.js';
 import { ensureWritableProject } from '../services/project-service.js';
+import { migrateAttachmentsToProject } from '../services/upload-service.js';
 
 export const chatRoutes = new Hono();
 
@@ -20,7 +21,7 @@ chatRoutes.post('/', chatRateLimiter, async (c) => {
     );
   }
 
-  const request = parsed.data;
+  let request = parsed.data;
 
   let targetProjectId = request.projectId;
   let forkedInfo: { fromProjectId: string; projectId: string; projectName: string } | null = null;
@@ -34,6 +35,14 @@ chatRoutes.post('/', chatRateLimiter, async (c) => {
         projectId: res.project.id,
         projectName: res.project.name,
       };
+      if (request.attachments && request.attachments.length > 0) {
+        const migrated = await migrateAttachmentsToProject(
+          request.attachments,
+          res.fromProjectId,
+          res.project.id,
+        );
+        request = { ...request, attachments: migrated };
+      }
     }
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Unable to resolve project' }, 404);

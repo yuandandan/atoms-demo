@@ -7,8 +7,9 @@ import {
 } from '@atoms-demo/shared';
 import { TRPCError, initTRPC } from '@trpc/server';
 import { z } from 'zod';
-import { env } from '../config.js';
+import { env, getEffectiveImageSearchProvider } from '../config.js';
 import {
+  parseAttachmentsJson,
   parseFilesJson,
   parseJsonSafe,
   parseStepsJson,
@@ -36,6 +37,8 @@ export const appRouter = router({
       twoStagePlanner: true,
       agentMaxSteps: env.agentMaxSteps,
       llmConfigured: Boolean(env.deepseekApiKey),
+      visionEnabled: true,
+      imageSearchProvider: getEffectiveImageSearchProvider(),
     })),
   }),
 
@@ -138,6 +141,7 @@ export const appRouter = router({
             agentRole: (m.agentRole as 'planner' | 'engineer' | null) ?? null,
             content: m.content,
             steps: parseStepsJson(m.stepsJson),
+            attachments: parseAttachmentsJson(m.attachmentsJson),
             versionNumber: m.versionNumber,
             durationMs: m.durationMs ?? null,
             model: m.model ?? null,

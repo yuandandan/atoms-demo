@@ -16,6 +16,16 @@ export const APP_DATA_LIMITS = {
   MAX_RECORDS_PER_PROJECT: 500,
 } as const;
 
+export const UPLOAD_LIMITS = {
+  MAX_FILE_BYTES: 5 * 1024 * 1024, // 5 MB per image
+  MAX_ATTACHMENTS_PER_MESSAGE: 4,
+  ALLOWED_MIME_TYPES: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const,
+} as const;
+
+export type AllowedImageMimeType = (typeof UPLOAD_LIMITS.ALLOWED_MIME_TYPES)[number];
+
+export type ImageSearchProvider = 'unsplash' | 'pexels' | 'wikimedia';
+
 /** Files that cannot be overwritten or deleted by the Agent or manual editor */
 export const PROTECTED_FILES = new Set<string>(['src/lib/preview-bridge.ts', 'src/lib/db.ts']);
 
@@ -86,7 +96,34 @@ export const previewErrorSchema = z.object({
 
 export type PreviewErrorInfo = z.infer<typeof previewErrorSchema>;
 
+export const chatAttachmentSchema = z.object({
+  id: z.string().min(1).max(64),
+  url: z.string().min(1).max(500),
+  name: z.string().min(1).max(255),
+  mimeType: z.enum(UPLOAD_LIMITS.ALLOWED_MIME_TYPES),
+  size: z.number().int().nonnegative().max(UPLOAD_LIMITS.MAX_FILE_BYTES),
+});
+
+export type ChatAttachment = z.infer<typeof chatAttachmentSchema>;
+
+export const imageSearchResultSchema = z.object({
+  url: z.string(),
+  thumbUrl: z.string(),
+  alt: z.string(),
+  width: z.number(),
+  height: z.number(),
+  author: z.string(),
+  authorUrl: z.string().optional(),
+  source: z.enum(['unsplash', 'pexels', 'wikimedia']),
+});
+
+export type ImageSearchResult = z.infer<typeof imageSearchResultSchema>;
+
 export const toolStepDetailSchema = z.object({
+  kind: z.enum(['images']).optional(),
+  query: z.string().optional(),
+  provider: z.enum(['unsplash', 'pexels', 'wikimedia']).optional(),
+  images: z.array(imageSearchResultSchema).optional(),
   contentPreview: z.string().optional(),
   lineCount: z.number().optional(),
   isNew: z.boolean().optional(),
@@ -123,16 +160,34 @@ export interface SystemConfigInfo {
   twoStagePlanner: boolean;
   agentMaxSteps: number;
   llmConfigured: boolean;
+  visionEnabled: boolean;
+  imageSearchProvider: ImageSearchProvider;
 }
 
-export const chatRequestSchema = z.object({
-  projectId: z.string().min(1),
-  ownerToken: z.string().min(4).max(128),
-  message: z.string().min(1).max(8000),
-  mode: z.enum(['auto', 'resolve', 'engineer']).default('auto'),
-  selectedElement: selectedElementSchema.optional(),
-  previewError: previewErrorSchema.optional(),
-});
+export const DEFAULT_IMAGE_ONLY_PROMPT = '请参考这张图片来设计和实现界面';
+
+export const chatRequestSchema = z
+  .object({
+    projectId: z.string().min(1),
+    ownerToken: z.string().min(4).max(128),
+    message: z.string().max(8000).default(''),
+    mode: z.enum(['auto', 'resolve', 'engineer']).default('auto'),
+    selectedElement: selectedElementSchema.optional(),
+    previewError: previewErrorSchema.optional(),
+    attachments: z
+      .array(chatAttachmentSchema)
+      .max(UPLOAD_LIMITS.MAX_ATTACHMENTS_PER_MESSAGE)
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.message.trim().length > 0 ||
+      (data.attachments !== undefined && data.attachments.length > 0),
+    {
+      message: 'Message text or at least one image attachment is required.',
+      path: ['message'],
+    },
+  );
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
 

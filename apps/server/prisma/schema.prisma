@@ -30,16 +30,17 @@ model Project {
 }
 
 model Message {
-  id            String   @id @default(cuid())
-  projectId     String   @map("project_id")
-  role          String   // "user" | "assistant"
-  agentRole     String?  @map("agent_role") // "planner" | "engineer" | null
-  content       String
-  stepsJson     String?  @map("steps_json")
-  versionNumber Int?     @map("version_number")
-  durationMs    Int?     @map("duration_ms")
-  model         String?
-  createdAt     DateTime @default(now()) @map("created_at")
+  id              String   @id @default(cuid())
+  projectId       String   @map("project_id")
+  role            String   // "user" | "assistant"
+  agentRole       String?  @map("agent_role") // "planner" | "engineer" | null
+  content         String
+  stepsJson       String?  @map("steps_json")
+  attachmentsJson String?  @map("attachments_json")
+  versionNumber   Int?     @map("version_number")
+  durationMs      Int?     @map("duration_ms")
+  model           String?
+  createdAt       DateTime @default(now()) @map("created_at")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 

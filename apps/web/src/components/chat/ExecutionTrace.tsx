@@ -1,4 +1,4 @@
-import type { MessageStep } from '@atoms-demo/shared';
+import type { ImageSearchResult, MessageStep } from '@atoms-demo/shared';
 import {
   Brain,
   Check,
@@ -6,11 +6,13 @@ import {
   ChevronRight,
   ChevronUp,
   Compass,
+  Copy,
   FileCode2,
   FileDiff,
   FileText,
   FileX2,
   FolderTree,
+  Image as ImageIcon,
   Loader2,
   Terminal,
   XCircle,
@@ -43,6 +45,8 @@ function getActionLabel(step: MessageStep): string {
       return '修改文件';
     case 'deleteFile':
       return '删除文件';
+    case 'searchImages':
+      return '搜索图片';
     default:
       return step.toolName || '执行步骤';
   }
@@ -75,6 +79,8 @@ function StepTypeIcon({ step }: { step: MessageStep }) {
       return <FileDiff className={iconClass} style={style} />;
     case 'deleteFile':
       return <FileX2 className={iconClass} style={style} />;
+    case 'searchImages':
+      return <ImageIcon className={iconClass} style={style} />;
     default:
       return <Terminal className={iconClass} style={style} />;
   }
@@ -99,6 +105,11 @@ function buildStepPreviewText(step: MessageStep): string {
   }
   if (step.toolName === 'replaceInFile' && step.summary) {
     return `${target} (${step.summary})`;
+  }
+  if (step.toolName === 'searchImages') {
+    const q = step.detail?.query ? `"${step.detail.query}"` : step.argsSummary || '';
+    if (step.summary) return q ? `${q} (${step.summary})` : step.summary;
+    return q || '正在搜索实拍图...';
   }
   return target || step.summary || '';
 }
@@ -140,7 +151,8 @@ function hasExpandableDetail(step: MessageStep): boolean {
   }
   if (step.detail) {
     return Boolean(
-      step.detail.contentPreview ||
+      (step.detail.kind === 'images' && step.detail.images && step.detail.images.length > 0) ||
+        step.detail.contentPreview ||
         step.detail.oldText ||
         step.detail.newText ||
         step.detail.readPreview ||
@@ -149,6 +161,86 @@ function hasExpandableDetail(step: MessageStep): boolean {
     );
   }
   return Boolean(step.summary || step.filePath);
+}
+
+const SOURCE_LABELS: Record<'unsplash' | 'pexels' | 'wikimedia', string> = {
+  unsplash: 'Unsplash',
+  pexels: 'Pexels',
+  wikimedia: 'Wikimedia',
+};
+
+function ImageSearchResultGrid({ images }: { images: ImageSearchResult[] }) {
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
+  async function handleCopyUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  return (
+    <div
+      data-testid="search-images-grid"
+      className="p-2.5 grid grid-cols-2 gap-2 max-h-72 overflow-y-auto trace-scroll min-w-0 max-w-full"
+    >
+      {images.map((img, idx) => {
+        const isCopied = copiedUrl === img.url;
+        return (
+          <div
+            key={`${img.url}-${idx}`}
+            data-testid="search-images-card"
+            title={img.alt}
+            className="group relative rounded-lg overflow-hidden border min-w-0"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface)',
+            }}
+          >
+            <div className="aspect-[4/3] w-full overflow-hidden bg-zinc-100 dark:bg-zinc-800 relative">
+              <img
+                src={img.thumbUrl || img.url}
+                alt={img.alt}
+                loading="lazy"
+                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+              />
+              {/* Top-left size & source pill */}
+              <div className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-zinc-950/70 backdrop-blur-[2px] px-1.5 py-0.5 text-[9.5px] font-mono text-zinc-100">
+                <span>{SOURCE_LABELS[img.source]}</span>
+                {img.width > 0 && img.height > 0 && (
+                  <span className="opacity-75">
+                    {img.width}×{img.height}
+                  </span>
+                )}
+              </div>
+
+              {/* Hover overlay with alt + copy URL */}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent p-2 pt-5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-end justify-between gap-1.5">
+                <p className="text-[10.5px] leading-snug text-white line-clamp-2 min-w-0 flex-1">
+                  {img.alt}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl(img.url)}
+                  title={isCopied ? '已复制图片链接' : '复制图片 URL'}
+                  className="shrink-0 w-6 h-6 rounded-md bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer backdrop-blur-xs"
+                >
+                  {isCopied ? (
+                    <Check className="w-3 h-3 text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function StepDetailDrawer({ step }: { step: MessageStep }) {
@@ -284,6 +376,11 @@ function StepDetailDrawer({ step }: { step: MessageStep }) {
               </div>
             ))}
           </div>
+        )}
+
+        {/* searchImages gallery */}
+        {step.toolName === 'searchImages' && detail?.images && detail.images.length > 0 && (
+          <ImageSearchResultGrid images={detail.images} />
         )}
 
         {/* deleteFile or minimal fallback */}
