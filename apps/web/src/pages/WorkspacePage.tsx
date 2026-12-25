@@ -634,7 +634,7 @@ export function WorkspacePage() {
     currentProject !== null &&
     !currentProject.isExample &&
     currentProject.currentVersion <= 1 &&
-    (files['src/App.tsx'] ?? '').includes('工作区已就绪');
+    (streaming.active || (files['src/App.tsx'] ?? '').includes('工作区已就绪'));
 
   return (
     <div

@@ -68,7 +68,7 @@ export function BuildingCanvas({
     : '工作区画布已准备就绪';
 
   const stageSubtitle = isStreaming
-    ? '首个业务文件生成并编译完成后，将自动无缝切入实时交互预览'
+    ? '本轮多文件编码与编译完成后，将自动无缝切入实时交互预览'
     : '在左侧输入你的应用想法，AI 将实时生成多文件代码与可交互预览';
 
   return (
