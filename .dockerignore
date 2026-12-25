@@ -1,0 +1,38 @@
+# Dependencies
+node_modules
+**/node_modules
+.pnpm-store
+
+# Git & CI
+.git
+.github
+.gitignore
+
+# Secrets & env files
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Runtime data & SQLite databases
+data
+apps/server/data
+*.db
+*.db-*
+**/*.db
+**/*.db-*
+
+# Build outputs
+dist
+**/dist
+**/.vite
+*.tsbuildinfo
+
+# Deployment & misc files not needed in Docker context
+deploy
+docker-compose.yml
+atoms-demo-image.tar.gz
+README.md
+coverage
+*.log
+.DS_Store

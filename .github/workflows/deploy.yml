@@ -1,0 +1,160 @@
+name: Deploy Atoms-Demo
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-atoms-demo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          missing=""
+          [ -z "${SSH_HOST}" ] && missing="${missing} SSH_HOST"
+          [ -z "${SSH_USER}" ] && missing="${missing} SSH_USER"
+          [ -z "${SSH_PASSWORD}" ] && missing="${missing} SSH_PASSWORD"
+          [ -z "${DEEPSEEK_API_KEY}" ] && missing="${missing} DEEPSEEK_API_KEY"
+          if [ -n "${missing}" ]; then
+            echo "::error::缺少必填 GitHub Secrets:${missing}。请前往仓库 Settings -> Secrets and variables -> Actions 补全后再触发部署。"
+            exit 1
+          fi
+          echo "必填 Secrets 校验通过。"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: atoms-demo:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Export and compress Docker image
+        run: |
+          docker save atoms-demo:latest | gzip > atoms-demo-image.tar.gz
+          echo "镜像压缩包构建完成："
+          ls -lh atoms-demo-image.tar.gz
+
+      - name: Render Nginx config
+        env:
+          PUBLIC_DOMAIN: ${{ secrets.PUBLIC_DOMAIN }}
+        run: |
+          DOMAIN="${PUBLIC_DOMAIN:-atoms.spraylee.com}"
+          sed "s|__PUBLIC_DOMAIN__|${DOMAIN}|g" deploy/nginx.conf.template > nginx.conf
+          if grep -q "__PUBLIC_DOMAIN__" nginx.conf; then
+            echo "::error::Nginx 模板占位符替换失败。"
+            exit 1
+          fi
+          echo "已渲染 Nginx 配置，域名: ${DOMAIN}"
+
+      - name: Install sshpass
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+
+      - name: Upload image and deployment configs via SSH password
+        env:
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          PORT="${SSH_PORT:-22}"
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
+          sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" \
+            "mkdir -p /data/apps/atoms-demo/data/uploads"
+          sshpass -e scp ${SSH_OPTS} -P "${PORT}" \
+            atoms-demo-image.tar.gz \
+            docker-compose.yml \
+            nginx.conf \
+            "${SSH_USER}@${SSH_HOST}:/data/apps/atoms-demo/"
+          echo "镜像包与配置文件已上传至 /data/apps/atoms-demo/"
+
+      - name: Write remote .env and deploy container
+        env:
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+          DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          RATE_LIMIT_MAX_PER_HOUR: ${{ secrets.RATE_LIMIT_MAX_PER_HOUR }}
+        run: |
+          set +x
+          PORT="${SSH_PORT:-22}"
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
+
+          # 通过 stdin 安全写入 .env，禁止在日志中回显任何密钥
+          {
+            printf 'NODE_ENV=production\n'
+            printf 'SERVER_PORT=3001\n'
+            printf 'DATABASE_URL=file:/app/data/atoms-demo.db\n'
+            printf 'UPLOADS_DIR=/app/data/uploads\n'
+            printf 'STATIC_DIR=/app/apps/web/dist\n'
+            printf 'DEEPSEEK_API_KEY=%s\n' "${DEEPSEEK_API_KEY}"
+            printf 'DEEPSEEK_BASE_URL=%s\n' "${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}"
+            printf 'DEEPSEEK_MODEL=%s\n' "${DEEPSEEK_MODEL:-deepseek-flash}"
+            printf 'RATE_LIMIT_MAX_PER_HOUR=%s\n' "${RATE_LIMIT_MAX_PER_HOUR:-30}"
+            printf 'UNSPLASH_ACCESS_KEY=%s\n' "${UNSPLASH_ACCESS_KEY:-}"
+            printf 'PEXELS_API_KEY=%s\n' "${PEXELS_API_KEY:-}"
+          } | sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" \
+            "umask 077 && cat > /data/apps/atoms-demo/.env && chmod 600 /data/apps/atoms-demo/.env"
+
+          # 加载镜像、无损重启服务、清理悬空旧镜像并重载 Nginx
+          sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" 'bash -s' <<'REMOTE_EOF'
+          set -euo pipefail
+          cd /data/apps/atoms-demo
+
+          echo "[deploy] Loading Docker image..."
+          gunzip -c atoms-demo-image.tar.gz | docker load
+          rm -f atoms-demo-image.tar.gz
+
+          echo "[deploy] Starting container..."
+          docker compose up -d --force-recreate
+
+          echo "[deploy] Cleaning dangling images..."
+          docker image prune -f
+
+          echo "[deploy] Validating and reloading Nginx..."
+          nginx -t
+          systemctl reload nginx
+
+          echo "[deploy] Waiting for health check..."
+          for i in $(seq 1 30); do
+            RESP="$(curl -sS --max-time 3 http://127.0.0.1:8088/api/health || true)"
+            if echo "${RESP}" | grep -q '"ok":true'; then
+              echo "[deploy] Health check passed: ${RESP}"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "[deploy] Health check timed out! Recent container logs:"
+          docker logs --tail 50 atoms-demo || true
+          exit 1
+          REMOTE_EOF

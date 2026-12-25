@@ -57,7 +57,12 @@ export const env = {
   unsplashAccessKey: (process.env.UNSPLASH_ACCESS_KEY ?? '').trim(),
   pexelsApiKey: (process.env.PEXELS_API_KEY ?? '').trim(),
   imageSearchProvider: parseImageSearchProvider(process.env.IMAGE_SEARCH_PROVIDER),
-  uploadsDir: path.join(serverRoot, 'data', 'uploads'),
+  uploadsDir: process.env.UPLOADS_DIR?.trim()
+    ? path.resolve(process.env.UPLOADS_DIR.trim())
+    : path.join(serverRoot, 'data', 'uploads'),
+  staticDir: process.env.STATIC_DIR?.trim()
+    ? path.resolve(process.env.STATIC_DIR.trim())
+    : path.resolve(repoRoot, 'apps/web/dist'),
 } as const;
 
 /**

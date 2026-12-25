@@ -197,6 +197,42 @@ atoms-demo/
 
 ---
 
+## Docker 与 GitHub Actions 部署说明
+
+项目支持**单镜像全栈 Docker 化部署**（同一容器内由 Hono 同时托管前端静态产物与后端 API / tRPC / SSE），并内置**零镜像仓库** GitHub Actions 自动部署流水线（`.github/workflows/deploy.yml`）：
+
+- **容器与持久化**：容器监听 `3001`，通过 `docker-compose.yml` 仅绑定宿主机 `127.0.0.1:8088:3001`；宿主机 `./data` 挂载至 `/app/data`，持久保存 SQLite 数据库（`atoms-demo.db`）与用户上传图片（`uploads/`），重新部署零数据丢失。
+- **启动自同步**：入口脚本 `docker/entrypoint.sh` 每次启动自动执行 `prisma db push --skip-generate`，无损同步表结构。
+- **自动部署流程**：推送代码到 `main` 分支（或手动触发 `workflow_dispatch`）后，Runner 构建 `linux/amd64` 镜像、导出 `gzip` 包经 `sshpass` 直传目标服务器 `/data/apps/atoms-demo/`、`docker load` 加载并 `docker compose up -d --force-recreate`，随后校验 `nginx -t && systemctl reload nginx` 与 `/api/health` 健康检查。
+
+### GitHub Secrets 配置清单
+
+在仓库 **Settings → Secrets and variables → Actions** 中配置以下 Secrets：
+
+| Secret 名称 | 是否必填 | 默认值 / 示例 | 说明 |
+| --- | --- | --- | --- |
+| `SSH_HOST` | 必填 | `43.154.66.40` | 目标服务器公网 IP 或主机名 |
+| `SSH_USER` | 必填 | `root` | SSH 登录用户名 |
+| `SSH_PASSWORD` | 必填 | `***` | SSH 登录密码（通过 `SSHPASS` 环境变量传递，不回显日志） |
+| `DEEPSEEK_API_KEY` | 必填 | `sk-...` | LLM API Key（写入远端 `/data/apps/atoms-demo/.env`，权限 `600`） |
+| `SSH_PORT` | 可选 | `22` | SSH 端口 |
+| `PUBLIC_DOMAIN` | 可选 | `atoms.spraylee.com` | Nginx 反向代理域名（替换 `deploy/nginx.conf.template` 占位符） |
+| `DEEPSEEK_BASE_URL` | 可选 | `https://api.deepseek.com/v1` | OpenAI-Compatible API 地址 |
+| `DEEPSEEK_MODEL` | 可选 | `deepseek-flash` | 默认推理模型 |
+| `RATE_LIMIT_MAX_PER_HOUR` | 可选 | `30` | 单 IP 每小时对话速率限制 |
+| `UNSPLASH_ACCESS_KEY` | 可选 | 留空 | Unsplash 图库搜索 Key（留空自动降级 Wikimedia） |
+| `PEXELS_API_KEY` | 可选 | 留空 | Pexels 图库搜索 Key（留空自动降级 Wikimedia） |
+
+### 本地快速验证单镜像构建
+
+```bash
+docker build -t atoms-demo:latest .
+docker compose up -d
+curl -sS http://127.0.0.1:8088/api/health
+```
+
+---
+
 ## 后续演进路线图
 
 1. **P0（生成质量与编辑效率）**：接入 Prompt Caching 降本提速；升级 `replaceInFile` 为容错模糊匹配 / AST 级局部编辑；支持参考图多模态输入与主题预设切换。
