@@ -1,6 +1,6 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { ChatRequest, FileMap, MessageStep, SseEvent } from '@atoms-demo/shared';
-import { streamText } from 'ai';
+import { generateText, streamText } from 'ai';
 import { nanoid } from 'nanoid';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
@@ -14,6 +14,99 @@ const deepseekProvider = createOpenAICompatible({
   baseURL: env.deepseekBaseUrl,
 });
 
+function isDefaultProjectName(name: string): boolean {
+  const trimmed = name.trim();
+  return /^未命名应用(\s*\d+)?$/.test(trimmed) || trimmed === '我的第一个应用';
+}
+
+function sanitizeProjectTitle(raw: string): string {
+  return raw
+    .split('\n')[0]!
+    .replace(/^["'「」『』《》【】*#\-:\s]+/, '')
+    .replace(/["'「」『』《》【】。！？.,;:!?\s]+$/, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 16);
+}
+
+function fallbackProjectTitle(userMessage: string): string {
+  const firstClause = userMessage.split(/[，。！？、,.!?;；\n]/u)[0] ?? userMessage;
+  const cleaned = firstClause
+    .replace(
+      /^(请|帮我|帮忙|我想|我要|能否|麻烦)?(构建|创建|设计|做|写|开发|生成|打造)(一个|一套|一款)?/u,
+      '',
+    )
+    .replace(/["'「」『』《》()（）[\]【】]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const candidate = cleaned.slice(0, 12).trim();
+  return candidate.length >= 2 ? candidate : '智能应用工作台';
+}
+
+async function autoRenameProject(
+  projectId: string,
+  originalName: string,
+  userMessage: string,
+  emit: (event: SseEvent) => void,
+): Promise<void> {
+  let nextName = '';
+
+  try {
+    const titleController = new AbortController();
+    const timer = setTimeout(() => titleController.abort(), 15_000);
+    try {
+      const result = await generateText({
+        model: deepseekProvider(env.deepseekModel),
+        system:
+          '你是一个应用产品命名专家。根据用户的首条应用构建需求，提炼一个精炼、专业、直观的中文应用名称（4-12个字）。只输出名称本身，绝对不要加引号、书名号、标点符号、序号或解释。例如：赛博极光作品集、手冲咖啡在线预约、月度预算记账本。',
+        prompt: `用户需求：${userMessage.slice(0, 600)}`,
+        maxTokens: 512,
+        temperature: 0.2,
+        abortSignal: titleController.signal,
+      });
+      nextName = sanitizeProjectTitle(result.text);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    logInfo('auto_rename_fallback', {
+      projectId,
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
+  }
+
+  if (nextName.length < 2) {
+    nextName = fallbackProjectTitle(userMessage);
+  }
+
+  try {
+    // Only overwrite if user has not manually renamed the project in the meantime
+    const updated = await prisma.project.updateMany({
+      where: {
+        id: projectId,
+        name: originalName,
+      },
+      data: {
+        name: nextName,
+      },
+    });
+    if (updated.count > 0) {
+      emit({
+        type: 'project_renamed',
+        projectId,
+        name: nextName,
+      });
+      logInfo('project_auto_renamed', {
+        projectId,
+        from: originalName,
+        to: nextName,
+      });
+    }
+  } catch (err) {
+    logError('project_auto_rename_db_failed', err, { projectId });
+  }
+}
+
 function shouldRunPlanner(
   req: ChatRequest,
   existingFiles: FileMap,
@@ -21,15 +114,12 @@ function shouldRunPlanner(
 ): boolean {
   if (req.mode === 'resolve' || req.mode === 'engineer') return false;
   if (req.previewError || req.selectedElement) return false;
-  // First meaningful prompt on a fresh project always runs Planner
   if (existingMessageCount === 0) return true;
-  // If user writes a substantial new feature request (> 40 chars) or asks to build/redesign/add module
   const text = req.message.trim();
   if (text.length >= 45) return true;
   if (/新建|重构|重新设计|完整|系统|模块|页面|dashboard|redesign|build/i.test(text)) {
     return true;
   }
-  // Small tweak on existing multi-file app -> skip Planner for faster turnaround
   const hasMultipleSrcFiles =
     Object.keys(existingFiles).filter((p) => p.startsWith('src/')).length >= 4;
   return !hasMultipleSrcFiles;
@@ -112,7 +202,19 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     return;
   }
 
-  emit({ type: 'run_started', runId, projectId });
+  emit({
+    type: 'run_started',
+    runId,
+    projectId,
+    model: env.deepseekModel,
+    startedAt: new Date(startedAt).toISOString(),
+  });
+
+  // Fire concurrent auto-renaming for unnamed / default projects
+  const shouldRename = !project.isExample && isDefaultProjectName(project.name);
+  const renamePromise = shouldRename
+    ? autoRenameProject(projectId, project.name, request.message.trim(), emit)
+    : Promise.resolve();
 
   // Compose combined abort signal (client abort + server timeout)
   const timeoutController = new AbortController();
@@ -139,9 +241,55 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
 
   let plannerText = '';
   let engineerText = '';
-  const engineerSteps: MessageStep[] = [];
+  const traceSteps: MessageStep[] = [];
   let promptTokens = 0;
   let completionTokens = 0;
+
+  let activeThinkingId: string | null = null;
+  let activeThinkingStart = 0;
+
+  function pushReasoningDelta(agent: 'planner' | 'engineer', delta: string) {
+    if (!delta) return;
+    if (!activeThinkingId) {
+      activeThinkingId = `think_${nanoid(8)}`;
+      activeThinkingStart = Date.now();
+      traceSteps.push({
+        id: activeThinkingId,
+        type: 'thinking',
+        agent,
+        label: '思考',
+        content: delta,
+        status: 'running',
+      });
+    } else {
+      const idx = traceSteps.findIndex((s) => s.id === activeThinkingId);
+      if (idx !== -1) {
+        traceSteps[idx] = {
+          ...traceSteps[idx]!,
+          content: (traceSteps[idx]!.content ?? '') + delta,
+        };
+      }
+    }
+    emit({
+      type: 'reasoning_delta',
+      agent,
+      stepId: activeThinkingId,
+      delta,
+    });
+  }
+
+  function closeActiveThinking() {
+    if (!activeThinkingId) return;
+    const idx = traceSteps.findIndex((s) => s.id === activeThinkingId);
+    if (idx !== -1) {
+      traceSteps[idx] = {
+        ...traceSteps[idx]!,
+        status: 'success',
+        durationMs: Math.max(1, Date.now() - activeThinkingStart),
+      };
+    }
+    activeThinkingId = null;
+  }
 
   try {
     const model = deepseekProvider(env.deepseekModel);
@@ -151,6 +299,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     // Stage 1: Planner (Architecture & Data Model Breakdown)
     // ==========================================================
     if (runPlanner) {
+      const plannerStart = Date.now();
       emit({
         type: 'agent_stage',
         agent: 'planner',
@@ -170,10 +319,28 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         abortSignal: combinedController.signal,
       });
 
-      for await (const delta of plannerStream.textStream) {
+      for await (const part of plannerStream.fullStream) {
         if (combinedController.signal.aborted) break;
-        plannerText += delta;
-        emit({ type: 'text_delta', agent: 'planner', delta });
+        if (part.type === 'reasoning') {
+          pushReasoningDelta('planner', part.textDelta);
+        } else if (part.type === 'text-delta') {
+          closeActiveThinking();
+          plannerText += part.textDelta;
+          emit({ type: 'text_delta', agent: 'planner', delta: part.textDelta });
+        }
+      }
+      closeActiveThinking();
+
+      if (plannerText.trim()) {
+        traceSteps.push({
+          id: `plan_${nanoid(8)}`,
+          type: 'plan',
+          agent: 'planner',
+          label: '架构规划',
+          content: plannerText.trim(),
+          status: 'success',
+          durationMs: Math.max(1, Date.now() - plannerStart),
+        });
       }
 
       const planUsage = await plannerStream.usage.catch(() => null);
@@ -184,7 +351,14 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     }
 
     if (combinedController.signal.aborted) {
-      emit({ type: 'run_finished', runId });
+      await renamePromise;
+      emit({
+        type: 'run_finished',
+        runId,
+        durationMs: Date.now() - startedAt,
+        model: env.deepseekModel,
+        finishedAt: new Date().toISOString(),
+      });
       return;
     }
 
@@ -202,31 +376,53 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
 
     const tools = createVfsTools(workspace, {
       onToolStart: (info) => {
-        engineerSteps.push({
+        closeActiveThinking();
+        // Fold any pre-tool step narration into the trace instead of gluing it onto final summary
+        if (engineerText.trim()) {
+          traceSteps.push({
+            id: `note_${nanoid(8)}`,
+            type: 'thinking',
+            agent: 'engineer',
+            label: '思考',
+            content: engineerText.trim(),
+            status: 'success',
+          });
+          engineerText = '';
+        }
+        traceSteps.push({
           id: info.toolCallId,
           type: 'tool',
           agent: 'engineer',
+          label: info.label,
           toolCallId: info.toolCallId,
           toolName: info.name,
           argsSummary: info.argsSummary,
           filePath: info.filePath,
           status: 'running',
+          detail: info.detail,
         });
         emit({
           type: 'tool_start',
           toolCallId: info.toolCallId,
           name: info.name,
+          label: info.label,
           argsSummary: info.argsSummary,
           filePath: info.filePath,
+          detail: info.detail,
         });
       },
       onToolEnd: (info) => {
-        const idx = engineerSteps.findIndex((s) => s.toolCallId === info.toolCallId);
+        const idx = traceSteps.findIndex((s) => s.toolCallId === info.toolCallId);
         if (idx !== -1) {
-          engineerSteps[idx] = {
-            ...engineerSteps[idx]!,
+          traceSteps[idx] = {
+            ...traceSteps[idx]!,
             status: info.ok ? 'success' : 'error',
             summary: info.summary,
+            durationMs: info.durationMs,
+            detail: {
+              ...traceSteps[idx]!.detail,
+              ...info.detail,
+            },
           };
         }
         emit({
@@ -236,6 +432,8 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           ok: info.ok,
           summary: info.summary,
           filePath: info.filePath,
+          durationMs: info.durationMs,
+          detail: info.detail,
         });
       },
       onFileUpsert: (filePath, content) => {
@@ -270,11 +468,17 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       abortSignal: combinedController.signal,
     });
 
-    for await (const delta of engineerStream.textStream) {
+    for await (const part of engineerStream.fullStream) {
       if (combinedController.signal.aborted) break;
-      engineerText += delta;
-      emit({ type: 'text_delta', agent: 'engineer', delta });
+      if (part.type === 'reasoning') {
+        pushReasoningDelta('engineer', part.textDelta);
+      } else if (part.type === 'text-delta') {
+        closeActiveThinking();
+        engineerText += part.textDelta;
+        emit({ type: 'text_delta', agent: 'engineer', delta: part.textDelta });
+      }
     }
+    closeActiveThinking();
 
     const engUsage = await engineerStream.usage.catch(() => null);
     if (engUsage) {
@@ -283,13 +487,25 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     }
 
     if (combinedController.signal.aborted) {
-      emit({ type: 'run_finished', runId });
+      await renamePromise;
+      emit({
+        type: 'run_finished',
+        runId,
+        durationMs: Date.now() - startedAt,
+        model: env.deepseekModel,
+        finishedAt: new Date().toISOString(),
+      });
       return;
     }
+
+    // Ensure project auto-rename has completed before finishing the stream
+    await renamePromise;
 
     // ==========================================================
     // Stage 3: Atomic Persistence (Messages + Version + Files)
     // ==========================================================
+    const totalDurationMs = Math.max(1000, Date.now() - startedAt);
+    const finishedAtIso = new Date().toISOString();
     const changedFiles = Array.from(workspace.changedFiles);
     const hasFileChanges = changedFiles.length > 0;
     const nextVersion = hasFileChanges ? project.currentVersion + 1 : undefined;
@@ -303,25 +519,18 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         ? `已完成 ${changedFiles.length} 个文件的更新（${changedFiles.join('、')}）。`
         : '已完成检查，本次未修改文件。');
 
+    const userCreatedAt = new Date(startedAt);
+    const assistantCreatedAt = new Date(Math.max(Date.now(), startedAt + 10));
+
     await prisma.$transaction(async (tx) => {
       await tx.message.create({
         data: {
           projectId,
           role: 'user',
           content: request.message.trim(),
+          createdAt: userCreatedAt,
         },
       });
-
-      if (plannerText.trim()) {
-        await tx.message.create({
-          data: {
-            projectId,
-            role: 'assistant',
-            agentRole: 'planner',
-            content: plannerText.trim(),
-          },
-        });
-      }
 
       await tx.message.create({
         data: {
@@ -329,8 +538,11 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           role: 'assistant',
           agentRole: 'engineer',
           content: finalEngineerText,
-          stepsJson: engineerSteps.length > 0 ? JSON.stringify(engineerSteps) : null,
+          stepsJson: traceSteps.length > 0 ? JSON.stringify(traceSteps) : null,
           versionNumber: nextVersion ?? null,
+          durationMs: totalDurationMs,
+          model: env.deepseekModel,
+          createdAt: assistantCreatedAt,
         },
       });
 
@@ -368,8 +580,8 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       runId,
       projectId,
       model: env.deepseekModel,
-      durationMs: Date.now() - startedAt,
-      toolCalls: engineerSteps.length,
+      durationMs: totalDurationMs,
+      traceSteps: traceSteps.length,
       changedFilesCount: changedFiles.length,
       versionNumber: nextVersion ?? null,
       promptTokens,
@@ -380,16 +592,26 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       type: 'run_finished',
       runId,
       versionNumber: nextVersion,
+      durationMs: totalDurationMs,
+      model: env.deepseekModel,
+      finishedAt: finishedAtIso,
       usage: { promptTokens, completionTokens },
     });
   } catch (err) {
+    await renamePromise.catch(() => {});
     if (combinedController.signal.aborted) {
       logInfo('agent_run_aborted', {
         runId,
         projectId,
         durationMs: Date.now() - startedAt,
       });
-      emit({ type: 'run_finished', runId });
+      emit({
+        type: 'run_finished',
+        runId,
+        durationMs: Date.now() - startedAt,
+        model: env.deepseekModel,
+        finishedAt: new Date().toISOString(),
+      });
       return;
     }
 

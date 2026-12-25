@@ -3,6 +3,8 @@ import type {
   MessageStep,
   PreviewErrorInfo,
   SelectedElementInfo,
+  SystemConfigInfo,
+  ToolStepDetail,
 } from '@atoms-demo/shared';
 import { create } from 'zustand';
 
@@ -13,6 +15,9 @@ export type ThemeMode = 'light' | 'dark';
 export interface StreamingState {
   active: boolean;
   runId: string | null;
+  model: string | null;
+  startedAt: number | null;
+  userMessageCreatedAt: string | null;
   stage: 'planner' | 'engineer' | null;
   stageLabel: string;
   plannerText: string;
@@ -25,6 +30,9 @@ export interface StreamingState {
 const INITIAL_STREAMING: StreamingState = {
   active: false,
   runId: null,
+  model: null,
+  startedAt: null,
+  userMessageCreatedAt: null,
   stage: null,
   stageLabel: '',
   plannerText: '',
@@ -42,6 +50,14 @@ function readInitialTheme(): ThemeMode {
   }
 }
 
+function finalizeRunningNonToolSteps(steps: MessageStep[]): MessageStep[] {
+  return steps.map((s) =>
+    (s.type === 'thinking' || s.type === 'plan') && s.status === 'running'
+      ? { ...s, status: 'success' as const }
+      : s,
+  );
+}
+
 interface WorkspaceStore {
   theme: ThemeMode;
   activeTab: WorkspaceTab;
@@ -55,6 +71,7 @@ interface WorkspaceStore {
   previewErrors: PreviewErrorInfo[];
   streaming: StreamingState;
   previewNonce: number;
+  systemConfig: SystemConfigInfo | null;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -70,13 +87,23 @@ interface WorkspaceStore {
   pushPreviewError: (err: PreviewErrorInfo) => void;
   clearPreviewErrors: () => void;
   bumpPreviewNonce: () => void;
+  setSystemConfig: (config: SystemConfigInfo) => void;
 
   startStreaming: (userPrompt: string) => void;
-  setStreamingRunId: (runId: string) => void;
+  setStreamingRunMeta: (runId: string, model?: string, startedAt?: string) => void;
   setStreamingStage: (agent: 'planner' | 'engineer', label: string) => void;
+  appendReasoningDelta: (agent: 'planner' | 'engineer', stepId: string, delta: string) => void;
   appendStreamingText: (agent: 'planner' | 'engineer', delta: string) => void;
   addToolStep: (step: MessageStep) => void;
-  updateToolStep: (toolCallId: string, status: 'success' | 'error', summary: string) => void;
+  updateToolStep: (
+    toolCallId: string,
+    patch: {
+      status: 'success' | 'error';
+      summary: string;
+      durationMs?: number;
+      detail?: ToolStepDetail;
+    },
+  ) => void;
   setStreamingError: (message: string) => void;
   finishStreaming: () => void;
   resetStreaming: () => void;
@@ -95,6 +122,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   previewErrors: [],
   streaming: { ...INITIAL_STREAMING },
   previewNonce: 0,
+  systemConfig: null,
 
   setTheme: (theme) => {
     try {
@@ -177,49 +205,164 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
 
   clearPreviewErrors: () => set({ previewErrors: [] }),
   bumpPreviewNonce: () => set((state) => ({ previewNonce: state.previewNonce + 1 })),
+  setSystemConfig: (systemConfig) => set({ systemConfig }),
 
-  startStreaming: (userPrompt) =>
+  startStreaming: (userPrompt) => {
+    const now = Date.now();
     set({
       streaming: {
         ...INITIAL_STREAMING,
         active: true,
+        startedAt: now,
+        userMessageCreatedAt: new Date(now).toISOString(),
         stageLabel: '正在连接智能体引擎...',
         lastUserPrompt: userPrompt,
       },
-    }),
+    });
+  },
 
-  setStreamingRunId: (runId) =>
+  setStreamingRunMeta: (runId, model, startedAt) =>
     set((state) => ({
-      streaming: { ...state.streaming, runId },
+      streaming: {
+        ...state.streaming,
+        runId,
+        model: model ?? state.streaming.model,
+        startedAt: startedAt
+          ? Date.parse(startedAt) || state.streaming.startedAt
+          : state.streaming.startedAt,
+      },
     })),
 
   setStreamingStage: (agent, label) =>
     set((state) => ({
-      streaming: { ...state.streaming, stage: agent, stageLabel: label },
-    })),
-
-  appendStreamingText: (agent, delta) =>
-    set((state) => ({
-      streaming:
-        agent === 'planner'
-          ? { ...state.streaming, plannerText: state.streaming.plannerText + delta }
-          : { ...state.streaming, engineerText: state.streaming.engineerText + delta },
-    })),
-
-  addToolStep: (step) =>
-    set((state) => ({
       streaming: {
         ...state.streaming,
-        steps: [...state.streaming.steps, step],
+        stage: agent,
+        stageLabel: label,
+        steps:
+          agent === 'engineer'
+            ? finalizeRunningNonToolSteps(state.streaming.steps)
+            : state.streaming.steps,
       },
     })),
 
-  updateToolStep: (toolCallId, status, summary) =>
+  appendReasoningDelta: (agent, stepId, delta) =>
+    set((state) => {
+      const idx = state.streaming.steps.findIndex((s) => s.id === stepId);
+      if (idx === -1) {
+        return {
+          streaming: {
+            ...state.streaming,
+            steps: [
+              ...state.streaming.steps,
+              {
+                id: stepId,
+                type: 'thinking',
+                agent,
+                label: '思考',
+                content: delta,
+                status: 'running',
+              },
+            ],
+          },
+        };
+      }
+      const nextSteps = [...state.streaming.steps];
+      nextSteps[idx] = {
+        ...nextSteps[idx]!,
+        content: (nextSteps[idx]!.content ?? '') + delta,
+      };
+      return {
+        streaming: {
+          ...state.streaming,
+          steps: nextSteps,
+        },
+      };
+    }),
+
+  appendStreamingText: (agent, delta) =>
+    set((state) => {
+      if (agent === 'planner') {
+        const planIdx = state.streaming.steps.findIndex((s) => s.type === 'plan');
+        const nextSteps = state.streaming.steps.map((s) =>
+          s.type === 'thinking' && s.status === 'running'
+            ? { ...s, status: 'success' as const }
+            : s,
+        );
+        if (planIdx === -1) {
+          nextSteps.push({
+            id: 'live_plan_step',
+            type: 'plan',
+            agent: 'planner',
+            label: '架构规划',
+            content: delta,
+            status: 'running',
+          });
+        } else {
+          nextSteps[planIdx] = {
+            ...nextSteps[planIdx]!,
+            content: (nextSteps[planIdx]!.content ?? '') + delta,
+          };
+        }
+        return {
+          streaming: {
+            ...state.streaming,
+            plannerText: state.streaming.plannerText + delta,
+            steps: nextSteps,
+          },
+        };
+      }
+
+      return {
+        streaming: {
+          ...state.streaming,
+          engineerText: state.streaming.engineerText + delta,
+          steps: finalizeRunningNonToolSteps(state.streaming.steps),
+        },
+      };
+    }),
+
+  addToolStep: (step) =>
+    set((state) => {
+      const baseSteps = finalizeRunningNonToolSteps(state.streaming.steps);
+      const pendingNarration = state.streaming.engineerText.trim();
+      const nextSteps = pendingNarration
+        ? [
+            ...baseSteps,
+            {
+              id: `note_${step.id}`,
+              type: 'thinking' as const,
+              agent: 'engineer' as const,
+              label: '思考',
+              content: pendingNarration,
+              status: 'success' as const,
+            },
+            step,
+          ]
+        : [...baseSteps, step];
+      return {
+        streaming: {
+          ...state.streaming,
+          engineerText: '',
+          steps: nextSteps,
+        },
+      };
+    }),
+
+  updateToolStep: (toolCallId, patch) =>
     set((state) => ({
       streaming: {
         ...state.streaming,
         steps: state.streaming.steps.map((s) =>
-          s.toolCallId === toolCallId ? { ...s, status, summary } : s,
+          s.toolCallId === toolCallId
+            ? {
+                ...s,
+                status: patch.status,
+                summary: patch.summary,
+                durationMs: patch.durationMs ?? s.durationMs,
+                detail: patch.detail ? { ...s.detail, ...patch.detail } : s.detail,
+              }
+            : s,
         ),
       },
     })),
@@ -238,6 +381,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
       streaming: {
         ...state.streaming,
         active: false,
+        steps: finalizeRunningNonToolSteps(state.streaming.steps),
       },
     })),
 

@@ -7,6 +7,7 @@ import {
 } from '@atoms-demo/shared';
 import { TRPCError, initTRPC } from '@trpc/server';
 import { z } from 'zod';
+import { env } from '../config.js';
 import {
   parseFilesJson,
   parseJsonSafe,
@@ -28,6 +29,16 @@ const router = t.router;
 const ownerTokenSchema = z.string().min(4).max(128);
 
 export const appRouter = router({
+  system: router({
+    info: publicProcedure.query(() => ({
+      provider: 'DeepSeek',
+      model: env.deepseekModel,
+      twoStagePlanner: true,
+      agentMaxSteps: env.agentMaxSteps,
+      llmConfigured: Boolean(env.deepseekApiKey),
+    })),
+  }),
+
   project: router({
     list: publicProcedure
       .input(z.object({ ownerToken: ownerTokenSchema }))
@@ -128,6 +139,8 @@ export const appRouter = router({
             content: m.content,
             steps: parseStepsJson(m.stepsJson),
             versionNumber: m.versionNumber,
+            durationMs: m.durationMs ?? null,
+            model: m.model ?? null,
             createdAt: m.createdAt.toISOString(),
           })),
           versions: project.versions.map((v) => ({

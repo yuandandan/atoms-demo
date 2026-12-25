@@ -86,20 +86,44 @@ export const previewErrorSchema = z.object({
 
 export type PreviewErrorInfo = z.infer<typeof previewErrorSchema>;
 
+export const toolStepDetailSchema = z.object({
+  contentPreview: z.string().optional(),
+  lineCount: z.number().optional(),
+  isNew: z.boolean().optional(),
+  oldText: z.string().optional(),
+  newText: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  readPreview: z.string().optional(),
+  errorMessage: z.string().optional(),
+});
+
+export type ToolStepDetail = z.infer<typeof toolStepDetailSchema>;
+
 export const messageStepSchema = z.object({
   id: z.string(),
-  type: z.enum(['stage', 'tool']),
+  type: z.enum(['stage', 'thinking', 'plan', 'tool']),
   agent: z.enum(['planner', 'engineer']).optional(),
   label: z.string().optional(),
+  content: z.string().optional(),
   toolCallId: z.string().optional(),
   toolName: z.string().optional(),
   argsSummary: z.string().optional(),
   filePath: z.string().optional(),
   status: z.enum(['running', 'success', 'error']),
   summary: z.string().optional(),
+  durationMs: z.number().optional(),
+  detail: toolStepDetailSchema.optional(),
 });
 
 export type MessageStep = z.infer<typeof messageStepSchema>;
+
+export interface SystemConfigInfo {
+  provider: string;
+  model: string;
+  twoStagePlanner: boolean;
+  agentMaxSteps: number;
+  llmConfigured: boolean;
+}
 
 export const chatRequestSchema = z.object({
   projectId: z.string().min(1),
@@ -124,14 +148,27 @@ export type SseEvent =
       projectName: string;
     }
   | {
+      type: 'project_renamed';
+      projectId: string;
+      name: string;
+    }
+  | {
       type: 'run_started';
       runId: string;
       projectId: string;
+      model?: string;
+      startedAt?: string;
     }
   | {
       type: 'agent_stage';
       agent: 'planner' | 'engineer';
       label: string;
+    }
+  | {
+      type: 'reasoning_delta';
+      agent: 'planner' | 'engineer';
+      stepId: string;
+      delta: string;
     }
   | {
       type: 'text_delta';
@@ -142,8 +179,10 @@ export type SseEvent =
       type: 'tool_start';
       toolCallId: string;
       name: string;
+      label?: string;
       argsSummary: string;
       filePath?: string;
+      detail?: ToolStepDetail;
     }
   | {
       type: 'tool_end';
@@ -152,6 +191,8 @@ export type SseEvent =
       ok: boolean;
       summary: string;
       filePath?: string;
+      durationMs?: number;
+      detail?: ToolStepDetail;
     }
   | {
       type: 'file_upsert';
@@ -176,6 +217,9 @@ export type SseEvent =
       type: 'run_finished';
       runId: string;
       versionNumber?: number;
+      durationMs?: number;
+      model?: string;
+      finishedAt?: string;
       usage?: {
         promptTokens: number;
         completionTokens: number;

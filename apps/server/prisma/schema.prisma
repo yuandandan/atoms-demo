@@ -37,6 +37,8 @@ model Message {
   content       String
   stepsJson     String?  @map("steps_json")
   versionNumber Int?     @map("version_number")
+  durationMs    Int?     @map("duration_ms")
+  model         String?
   createdAt     DateTime @default(now()) @map("created_at")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)

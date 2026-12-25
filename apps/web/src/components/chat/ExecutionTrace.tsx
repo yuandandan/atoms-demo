@@ -1,0 +1,487 @@
+import type { MessageStep } from '@atoms-demo/shared';
+import {
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Compass,
+  FileCode2,
+  FileDiff,
+  FileText,
+  FileX2,
+  FolderTree,
+  Loader2,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { MarkdownText } from './MarkdownText';
+import { formatDuration, formatLiveElapsed, formatStepDuration } from './format-time';
+
+interface ExecutionTraceProps {
+  steps: MessageStep[];
+  isStreaming?: boolean;
+  startedAt?: number | null;
+  durationMs?: number | null;
+  stageLabel?: string;
+  defaultOpen?: boolean;
+}
+
+function getActionLabel(step: MessageStep): string {
+  if (step.label) return step.label;
+  if (step.type === 'thinking') return '思考';
+  if (step.type === 'plan') return '架构规划';
+  switch (step.toolName) {
+    case 'listFiles':
+      return '列出文件';
+    case 'readFile':
+      return '读取文件';
+    case 'writeFile':
+      return '写入文件';
+    case 'replaceInFile':
+      return '修改文件';
+    case 'deleteFile':
+      return '删除文件';
+    default:
+      return step.toolName || '执行步骤';
+  }
+}
+
+function StepTypeIcon({ step }: { step: MessageStep }) {
+  const iconClass = 'w-3.5 h-3.5 shrink-0';
+  const style = {
+    color:
+      step.status === 'error'
+        ? 'var(--status-danger)'
+        : step.status === 'running'
+          ? 'var(--focus-ring)'
+          : 'var(--text-muted)',
+  };
+
+  if (step.status === 'running') {
+    return <Loader2 className={`${iconClass} animate-spin`} style={style} />;
+  }
+  if (step.type === 'thinking') return <Brain className={iconClass} style={style} />;
+  if (step.type === 'plan') return <Compass className={iconClass} style={style} />;
+  switch (step.toolName) {
+    case 'listFiles':
+      return <FolderTree className={iconClass} style={style} />;
+    case 'readFile':
+      return <FileText className={iconClass} style={style} />;
+    case 'writeFile':
+      return <FileCode2 className={iconClass} style={style} />;
+    case 'replaceInFile':
+      return <FileDiff className={iconClass} style={style} />;
+    case 'deleteFile':
+      return <FileX2 className={iconClass} style={style} />;
+    default:
+      return <Terminal className={iconClass} style={style} />;
+  }
+}
+
+function extractCleanPreview(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#*`>_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildStepPreviewText(step: MessageStep): string {
+  if (step.type === 'thinking' || step.type === 'plan') {
+    const clean = extractCleanPreview(step.content || '');
+    return clean || '正在整理思路...';
+  }
+  const target = step.filePath || step.argsSummary || '';
+  if (step.toolName === 'writeFile' && step.summary) {
+    return `${target} (${step.summary})`;
+  }
+  if (step.toolName === 'replaceInFile' && step.summary) {
+    return `${target} (${step.summary})`;
+  }
+  return target || step.summary || '';
+}
+
+function buildSecondarySummary(
+  steps: MessageStep[],
+  isStreaming: boolean,
+  stageLabel?: string,
+): string {
+  const hasPlan = steps.some((s) => s.type === 'plan');
+  const hasThinking = steps.some((s) => s.type === 'thinking');
+  const toolSteps = steps.filter((s) => s.type === 'tool');
+  const writtenFiles = new Set(
+    toolSteps
+      .filter((s) => (s.toolName === 'writeFile' || s.toolName === 'replaceInFile') && s.filePath)
+      .map((s) => s.filePath!),
+  );
+
+  if (isStreaming && steps.length === 0) {
+    return stageLabel || '正在分析需求并准备执行...';
+  }
+
+  const parts: string[] = [];
+  if (hasPlan) parts.push('完成了规划');
+  else if (hasThinking) parts.push('进行了深度思考');
+  if (toolSteps.length > 0) parts.push(`调用了 ${toolSteps.length} 次工具`);
+  if (writtenFiles.size > 0) parts.push(`写入了 ${writtenFiles.size} 个文件`);
+
+  if (parts.length === 0) {
+    return isStreaming ? stageLabel || '正在执行任务...' : '已完成分析与执行';
+  }
+
+  return parts.join('，');
+}
+
+function hasExpandableDetail(step: MessageStep): boolean {
+  if (step.type === 'thinking' || step.type === 'plan') {
+    return Boolean(step.content?.trim());
+  }
+  if (step.detail) {
+    return Boolean(
+      step.detail.contentPreview ||
+        step.detail.oldText ||
+        step.detail.newText ||
+        step.detail.readPreview ||
+        (step.detail.files && step.detail.files.length > 0) ||
+        step.detail.errorMessage,
+    );
+  }
+  return Boolean(step.summary || step.filePath);
+}
+
+function StepDetailDrawer({ step }: { step: MessageStep }) {
+  if (step.type === 'thinking' || step.type === 'plan') {
+    return (
+      <div
+        className="ml-3 mt-1 mb-2 pl-3 border-l min-w-0 max-w-full"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div
+          className="rounded-lg px-3 py-2.5 max-h-64 overflow-y-auto trace-scroll min-w-0 max-w-full"
+          style={{
+            backgroundColor: 'var(--bg-code)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          <MarkdownText content={step.content || ''} compact />
+        </div>
+      </div>
+    );
+  }
+
+  const detail = step.detail;
+  const isError = step.status === 'error';
+
+  return (
+    <div
+      className="ml-3 mt-1 mb-2 pl-3 border-l min-w-0 max-w-full"
+      style={{ borderColor: isError ? 'var(--status-danger-border)' : 'var(--border-subtle)' }}
+    >
+      <div
+        className="rounded-lg overflow-hidden min-w-0 max-w-full text-[12px]"
+        style={{
+          backgroundColor: 'var(--bg-code)',
+          border: `1px solid ${isError ? 'var(--status-danger-border)' : 'var(--border-subtle)'}`,
+        }}
+      >
+        {/* Header bar */}
+        <div
+          className="px-3 py-1.5 flex items-center justify-between gap-2 border-b text-[11px]"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <span className="font-mono truncate min-w-0" style={{ color: 'var(--text-primary)' }}>
+            {step.filePath || step.argsSummary || step.toolName}
+          </span>
+          <span className="shrink-0 tabular-nums">
+            {detail?.lineCount !== undefined
+              ? `${detail.isNew ? '新建 · ' : ''}${detail.lineCount} 行`
+              : step.summary || ''}
+          </span>
+        </div>
+
+        {/* Error callout */}
+        {isError && (detail?.errorMessage || step.summary) && (
+          <div
+            className="px-3 py-2 text-[11.5px] font-mono break-all [overflow-wrap:anywhere]"
+            style={{
+              backgroundColor: 'var(--status-danger-bg)',
+              color: 'var(--status-danger)',
+            }}
+          >
+            {detail?.errorMessage || step.summary}
+          </div>
+        )}
+
+        {/* writeFile preview */}
+        {step.toolName === 'writeFile' && detail?.contentPreview && (
+          <pre
+            className="p-3 m-0 max-h-56 overflow-auto trace-scroll font-mono text-[11.5px] leading-[1.55] max-w-full"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <code>{detail.contentPreview}</code>
+          </pre>
+        )}
+
+        {/* replaceInFile diff */}
+        {step.toolName === 'replaceInFile' && (detail?.oldText || detail?.newText) && (
+          <div className="max-h-60 overflow-auto trace-scroll font-mono text-[11.5px] leading-[1.6] max-w-full">
+            {detail.oldText && (
+              <pre
+                className="m-0 px-3 py-2 border-b whitespace-pre overflow-x-auto"
+                style={{
+                  backgroundColor: 'var(--diff-del-bg)',
+                  color: 'var(--diff-del-text)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                {detail.oldText
+                  .split('\n')
+                  .map((line) => `- ${line}`)
+                  .join('\n')}
+              </pre>
+            )}
+            {detail.newText && (
+              <pre
+                className="m-0 px-3 py-2 whitespace-pre overflow-x-auto"
+                style={{
+                  backgroundColor: 'var(--diff-add-bg)',
+                  color: 'var(--diff-add-text)',
+                }}
+              >
+                {detail.newText
+                  .split('\n')
+                  .map((line) => `+ ${line}`)
+                  .join('\n')}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {/* readFile preview */}
+        {step.toolName === 'readFile' && detail?.readPreview && (
+          <pre
+            className="p-3 m-0 max-h-48 overflow-auto trace-scroll font-mono text-[11.5px] leading-[1.55] max-w-full"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <code>{detail.readPreview}</code>
+          </pre>
+        )}
+
+        {/* listFiles entries */}
+        {step.toolName === 'listFiles' && detail?.files && detail.files.length > 0 && (
+          <div
+            className="px-3 py-2 max-h-44 overflow-y-auto trace-scroll font-mono text-[11.5px] space-y-0.5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {detail.files.map((f, i) => (
+              <div key={i} className="truncate">
+                {f}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* deleteFile or minimal fallback */}
+        {step.toolName === 'deleteFile' && !isError && (
+          <div className="px-3 py-2 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+            已从工作区移除 <span className="font-mono">{step.filePath}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ExecutionTrace({
+  steps,
+  isStreaming = false,
+  startedAt,
+  durationMs,
+  stageLabel,
+  defaultOpen = false,
+}: ExecutionTraceProps) {
+  const [traceOpen, setTraceOpen] = useState(defaultOpen || isStreaming);
+  const [listOpen, setListOpen] = useState(true);
+  const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
+  const [liveSeconds, setLiveSeconds] = useState(0);
+
+  useEffect(() => {
+    if (isStreaming) {
+      setTraceOpen(true);
+    }
+  }, [isStreaming]);
+
+  useEffect(() => {
+    if (!isStreaming || !startedAt) return;
+    const update = () => {
+      setLiveSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [isStreaming, startedAt]);
+
+  if (!isStreaming && steps.length === 0) return null;
+
+  function toggleStep(id: string) {
+    setExpandedStepIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  const topTitle = isStreaming
+    ? `思考与执行中，已用时 ${formatLiveElapsed(liveSeconds)}`
+    : durationMs
+      ? `已完成，用时 ${formatDuration(durationMs)}`
+      : '已完成执行';
+
+  const secondarySummary = buildSecondarySummary(steps, isStreaming, stageLabel);
+
+  return (
+    <div className="min-w-0 max-w-full" data-testid="execution-trace">
+      {/* Top-level frameless collapsible header (Screenshot 2 style) */}
+      <button
+        onClick={() => setTraceOpen((v) => !v)}
+        data-testid="trace-toggle"
+        className="group inline-flex items-center gap-1.5 py-1 text-[13px] transition-colors cursor-pointer select-none"
+        style={{ color: isStreaming ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+      >
+        {isStreaming && (
+          <span
+            className="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
+            style={{ backgroundColor: 'var(--focus-ring)' }}
+          />
+        )}
+        <span className="tabular-nums font-normal">{topTitle}</span>
+        {traceOpen ? (
+          <ChevronUp
+            className="w-3.5 h-3.5 transition-transform"
+            style={{ color: 'var(--text-muted)' }}
+          />
+        ) : (
+          <ChevronDown
+            className="w-3.5 h-3.5 transition-transform"
+            style={{ color: 'var(--text-muted)' }}
+          />
+        )}
+      </button>
+
+      {traceOpen && (
+        <div
+          className="mt-1.5 pt-2.5 pb-1 border-t min-w-0 max-w-full"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {/* Secondary summary header */}
+          <button
+            onClick={() => setListOpen((v) => !v)}
+            className="w-full flex items-center gap-1.5 py-1 text-left text-[12.5px] transition-colors cursor-pointer select-none min-w-0"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {listOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            ) : (
+              <ChevronDown
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: 'var(--text-muted)' }}
+              />
+            )}
+            <span className="truncate">{secondarySummary}</span>
+          </button>
+
+          {/* Vertical scrollable trace entries */}
+          {listOpen && steps.length > 0 && (
+            <div className="mt-1 max-h-[290px] overflow-y-auto trace-scroll pr-1 space-y-0.5 min-w-0 max-w-full">
+              {steps.map((step) => {
+                const isExpanded = Boolean(expandedStepIds[step.id]);
+                const expandable = hasExpandableDetail(step);
+                const durationLabel = formatStepDuration(step.durationMs);
+                const previewText = buildStepPreviewText(step);
+                const actionLabel = getActionLabel(step);
+
+                return (
+                  <div key={step.id} className="min-w-0 max-w-full">
+                    <button
+                      onClick={() => expandable && toggleStep(step.id)}
+                      data-testid={`trace-step-${step.type}`}
+                      className={`w-full flex items-center gap-2 py-1.5 px-1.5 rounded-lg text-left transition-colors min-w-0 max-w-full ${
+                        expandable ? 'hover:bg-[var(--bg-hover)] cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      <StepTypeIcon step={step} />
+
+                      <span
+                        className="text-[12.5px] font-medium shrink-0"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {actionLabel}
+                      </span>
+
+                      {previewText && (
+                        <>
+                          <span
+                            className="text-[12px] shrink-0"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            ·
+                          </span>
+                          <span
+                            className={`text-[12.5px] truncate flex-1 min-w-0 ${
+                              step.type === 'tool' ? 'font-mono text-[12px]' : ''
+                            }`}
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {previewText}
+                          </span>
+                        </>
+                      )}
+
+                      <div className="flex items-center gap-1.5 shrink-0 ml-auto pl-2">
+                        {durationLabel && (
+                          <span
+                            className="text-[11px] font-mono tabular-nums"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {durationLabel}
+                          </span>
+                        )}
+                        {step.status === 'success' && (
+                          <Check
+                            className="w-3 h-3 shrink-0"
+                            style={{ color: 'var(--status-success)' }}
+                          />
+                        )}
+                        {step.status === 'error' && (
+                          <XCircle
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: 'var(--status-danger)' }}
+                          />
+                        )}
+                        {expandable &&
+                          (isExpanded ? (
+                            <ChevronDown
+                              className="w-3 h-3 shrink-0"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="w-3 h-3 shrink-0 opacity-60"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                          ))}
+                      </div>
+                    </button>
+
+                    {isExpanded && expandable && <StepDetailDrawer step={step} />}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

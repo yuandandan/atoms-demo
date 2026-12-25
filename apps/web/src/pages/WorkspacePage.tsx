@@ -1,4 +1,4 @@
-import type { ChatRequest, PreviewErrorInfo, SseEvent } from '@atoms-demo/shared';
+import type { ChatRequest, PreviewErrorInfo, SseEvent, SystemConfigInfo } from '@atoms-demo/shared';
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -52,14 +52,16 @@ export function WorkspacePage() {
     setSelectedElement,
     clearPreviewErrors,
     startStreaming,
-    setStreamingRunId,
+    setStreamingRunMeta,
     setStreamingStage,
+    appendReasoningDelta,
     appendStreamingText,
     addToolStep,
     updateToolStep,
     setStreamingError,
     finishStreaming,
     resetStreaming,
+    setSystemConfig,
   } = useWorkspaceStore();
 
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
@@ -122,6 +124,24 @@ export function WorkspacePage() {
     },
     [ownerToken, setFiles, setPreviewingVersion, clearPreviewErrors],
   );
+
+  // Fetch server model & system configuration (read-only, zero secrets)
+  useEffect(() => {
+    let active = true;
+    fetch('/api/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SystemConfigInfo | null) => {
+        if (active && data) {
+          setSystemConfig(data);
+        }
+      })
+      .catch(() => {
+        // ignore transient errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [setSystemConfig]);
 
   // Bootstrap initial workspace (runs once per route change without unmounting active workspace)
   useEffect(() => {
@@ -330,11 +350,24 @@ export function WorkspacePage() {
             didFork = true;
             showToast(`已自动静默 Fork 到「${ev.projectName}」`);
             break;
+          case 'project_renamed':
+            setCurrentProject((prev) =>
+              prev && (prev.id === ev.projectId || activeProjectId === ev.projectId)
+                ? { ...prev, name: ev.name }
+                : prev,
+            );
+            setProjects((prev) =>
+              prev.map((p) => (p.id === ev.projectId ? { ...p, name: ev.name } : p)),
+            );
+            break;
           case 'run_started':
-            setStreamingRunId(ev.runId);
+            setStreamingRunMeta(ev.runId, ev.model, ev.startedAt);
             break;
           case 'agent_stage':
             setStreamingStage(ev.agent, ev.label);
+            break;
+          case 'reasoning_delta':
+            appendReasoningDelta(ev.agent, ev.stepId, ev.delta);
             break;
           case 'text_delta':
             appendStreamingText(ev.agent, ev.delta);
@@ -344,15 +377,22 @@ export function WorkspacePage() {
               id: ev.toolCallId,
               type: 'tool',
               agent: 'engineer',
+              label: ev.label,
               toolCallId: ev.toolCallId,
               toolName: ev.name,
               argsSummary: ev.argsSummary,
               filePath: ev.filePath,
               status: 'running',
+              detail: ev.detail,
             });
             break;
           case 'tool_end':
-            updateToolStep(ev.toolCallId, ev.ok ? 'success' : 'error', ev.summary);
+            updateToolStep(ev.toolCallId, {
+              status: ev.ok ? 'success' : 'error',
+              summary: ev.summary,
+              durationMs: ev.durationMs,
+              detail: ev.detail,
+            });
             break;
           case 'file_upsert':
             upsertFile(ev.path, ev.content, false);
@@ -397,6 +437,7 @@ export function WorkspacePage() {
     },
     [
       addToolStep,
+      appendReasoningDelta,
       appendStreamingText,
       clearPreviewErrors,
       deleteFile,
@@ -408,7 +449,7 @@ export function WorkspacePage() {
       setPreviewingVersion,
       setSelectedElement,
       setStreamingError,
-      setStreamingRunId,
+      setStreamingRunMeta,
       setStreamingStage,
       showToast,
       startStreaming,
@@ -489,7 +530,11 @@ export function WorkspacePage() {
         style={{ userSelect: isDragging ? 'none' : 'auto' }}
       >
         {/* Left Pane: Agent Collaboration Chat */}
-        <div style={{ width: `${leftRatio}%` }} className="h-full min-w-[300px] shrink-0">
+        <div
+          data-testid="left-pane"
+          style={{ width: `${leftRatio}%`, maxWidth: `${leftRatio}%` }}
+          className="h-full min-w-[300px] shrink-0 overflow-hidden"
+        >
           <ChatPanel
             projectId={currentProject.id}
             isExample={currentProject.isExample}
@@ -526,7 +571,7 @@ export function WorkspacePage() {
         </div>
 
         {/* Right Pane: Preview / Code / Database */}
-        <div className="flex-1 h-full min-w-0 relative">
+        <div className="flex-1 h-full min-w-0 overflow-hidden relative">
           {isDragging && <div className="absolute inset-0 z-30" />}
 
           <div className={activeTab === 'preview' ? 'h-full' : 'hidden'}>

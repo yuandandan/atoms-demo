@@ -1,4 +1,4 @@
-import type { FileMap } from '@atoms-demo/shared';
+import type { FileMap, MessageStep } from '@atoms-demo/shared';
 
 export const STARTER_PACKAGE_JSON = JSON.stringify(
   {
@@ -1428,28 +1428,128 @@ export interface ExampleSeedDefinition {
   initialPrompt: string;
   plannerSummary: string;
   engineerSummary: string;
+  durationMs: number;
+  seedSteps: MessageStep[];
   records: Array<{ collection: string; data: Record<string, unknown> }>;
 }
+
+function buildSeedSteps(
+  prefix: string,
+  thinkingNote: string,
+  plannerSummary: string,
+  files: FileMap,
+  writtenPaths: string[],
+): MessageStep[] {
+  const allEntries = Object.entries(files)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([p, c]) => `${p} (${c.split('\n').length} lines)`);
+
+  const steps: MessageStep[] = [
+    {
+      id: `${prefix}_think_1`,
+      type: 'thinking',
+      agent: 'planner',
+      label: '思考',
+      content: thinkingNote,
+      status: 'success',
+      durationMs: 2400,
+    },
+    {
+      id: `${prefix}_plan_1`,
+      type: 'plan',
+      agent: 'planner',
+      label: '架构规划',
+      content: plannerSummary,
+      status: 'success',
+      durationMs: 4800,
+    },
+    {
+      id: `${prefix}_list_1`,
+      type: 'tool',
+      agent: 'engineer',
+      label: '列出文件',
+      toolCallId: `${prefix}_list_1`,
+      toolName: 'listFiles',
+      argsSummary: '工作区文件树',
+      status: 'success',
+      summary: `${allEntries.length} 个文件`,
+      durationMs: 12,
+      detail: {
+        files: allEntries,
+      },
+    },
+  ];
+
+  writtenPaths.forEach((filePath, idx) => {
+    const content = files[filePath] ?? '';
+    const lineCount = content.split('\n').length;
+    const isNew = filePath !== 'src/App.tsx';
+    steps.push({
+      id: `${prefix}_write_${idx + 1}`,
+      type: 'tool',
+      agent: 'engineer',
+      label: '写入文件',
+      toolCallId: `${prefix}_write_${idx + 1}`,
+      toolName: 'writeFile',
+      argsSummary: filePath,
+      filePath,
+      status: 'success',
+      summary: isNew ? `+${lineCount} 行` : `更新 ${lineCount} 行`,
+      durationMs: 42 + idx * 29,
+      detail: {
+        isNew,
+        lineCount,
+        contentPreview: content.slice(0, 8000),
+      },
+    });
+  });
+
+  return steps;
+}
+
+const COFFEE_FILES: FileMap = {
+  ...createStarterFiles(),
+  'src/types.ts': COFFEE_TYPES_TS,
+  'src/components/MenuShowcase.tsx': COFFEE_MENU_COMPONENT,
+  'src/App.tsx': COFFEE_APP_TSX,
+};
+
+const COFFEE_PLANNER_SUMMARY = `1. **产品目标**：打造日系精品手冲咖啡馆的在线品鉴预约与豆单浏览体验，采用暖石画布与深炭克制视觉风格。
+2. **页面与交互模块**：顶部品牌栏与「席位预约 / 当季豆单」切换、预约指标概览卡、新建品鉴预约表单（时段与席位偏好选择）、支持状态筛选与操作流转的实时预约队列。
+3. **数据集合规划（Atoms Cloud DB）**：\`bookings\`（客人姓名、电话、日期、时段、人数、席位偏好、状态）、\`menu_items\`（豆单名称、产区、处理法、风味笔记、价格）。
+4. **文件变更计划**：\`src/types.ts\`、\`src/components/MenuShowcase.tsx\`、\`src/App.tsx\`。`;
+
+const BOARD_FILES: FileMap = {
+  ...createStarterFiles(),
+  'src/types.ts': BOARD_TYPES_TS,
+  'src/components/TaskCard.tsx': BOARD_TASK_CARD,
+  'src/App.tsx': BOARD_APP_TSX,
+};
+
+const BOARD_PLANNER_SUMMARY = `1. **产品目标**：构建高密度、低噪点的 Linear 风格研发看板，突出任务编号、优先级与状态流转效率。
+2. **页面与交互模块**：顶部 Sprint 进度与搜索筛选工具栏、四列看板（Backlog / In Progress / In Review / Done）、一键流转下一阶段按钮、新建 Issue 弹窗。
+3. **数据集合规划（Atoms Cloud DB）**：\`tasks\`（任务编号、标题、状态、优先级、负责人、标签、估算点数）、\`sprints\`（冲刺周期元数据）。
+4. **文件变更计划**：\`src/types.ts\`、\`src/components/TaskCard.tsx\`、\`src/App.tsx\`。`;
 
 export const EXAMPLE_PROJECTS: ExampleSeedDefinition[] = [
   {
     id: 'example-coffee-booking',
     name: 'Kōhī 精品咖啡馆预约系统',
     description: '日系极简精品咖啡馆在线预约与风味豆单系统（内置云端 bookings & menu_items 集合）',
-    files: {
-      ...createStarterFiles(),
-      'src/types.ts': COFFEE_TYPES_TS,
-      'src/components/MenuShowcase.tsx': COFFEE_MENU_COMPONENT,
-      'src/App.tsx': COFFEE_APP_TSX,
-    },
+    files: COFFEE_FILES,
     initialPrompt:
       '构建一个极简克制的精品咖啡馆「Kōhī Roastery Studio」在线预约与手冲风味豆单系统，接入云端数据库持久化预约与豆单数据。',
-    plannerSummary: `1. **产品目标**：打造日系精品手冲咖啡馆的在线品鉴预约与豆单浏览体验，采用暖石画布与深炭克制视觉风格。
-2. **页面与交互模块**：顶部品牌栏与「席位预约 / 当季豆单」切换、预约指标概览卡、新建品鉴预约表单（时段与席位偏好选择）、支持状态筛选与操作流转的实时预约队列。
-3. **数据集合规划（Atoms Cloud DB）**：\`bookings\`（客人姓名、电话、日期、时段、人数、席位偏好、状态）、\`menu_items\`（豆单名称、产区、处理法、风味笔记、价格）。
-4. **文件变更计划**：\`src/types.ts\`、\`src/components/MenuShowcase.tsx\`、\`src/App.tsx\`。`,
+    plannerSummary: COFFEE_PLANNER_SUMMARY,
     engineerSummary:
-      '已完成「Kōhī Roastery Studio」多文件应用构建，并接入 Atoms Cloud 持久化 `bookings` 与 `menu_items` 两个集合。你可以直接提交预约、切换状态，并在右侧 Database 面板实时查看同步数据。',
+      '已完成「Kōhī Roastery Studio」多文件应用构建，并接入 Atoms Cloud 持久化 `bookings` 与 `menu_items` 两个集合。\n\n- **席位预约与状态流转**：支持按日期、时段、人数与席位偏好提交预约，并在预约队列中一键切换「待确认 / 已确认 / 已完成 / 已取消」状态。\n- **当季手冲豆单**：展示产区、处理法、风味笔记与价格，支持与预约表单联动浏览。\n- **涉及文件**：`src/types.ts`、`src/components/MenuShowcase.tsx`、`src/App.tsx`。',
+    durationMs: 28400,
+    seedSteps: buildSeedSteps(
+      'coffee',
+      '用户希望构建日系极简精品咖啡馆「Kōhī Roastery Studio」的在线预约与手冲豆单系统。需要将预约记录（bookings）和风味豆单（menu_items）全部通过 src/lib/db.ts 持久化至云端集合，并保持克制温暖的编辑风视觉层级。',
+      COFFEE_PLANNER_SUMMARY,
+      COFFEE_FILES,
+      ['src/types.ts', 'src/components/MenuShowcase.tsx', 'src/App.tsx'],
+    ),
     records: [
       {
         collection: 'bookings',
@@ -1553,20 +1653,20 @@ export const EXAMPLE_PROJECTS: ExampleSeedDefinition[] = [
     id: 'example-agile-board',
     name: 'Pulse 敏捷任务看板',
     description: 'Linear 风格四列研发任务看板（支持搜索筛选、新建 Issue 与一键推进状态）',
-    files: {
-      ...createStarterFiles(),
-      'src/types.ts': BOARD_TYPES_TS,
-      'src/components/TaskCard.tsx': BOARD_TASK_CARD,
-      'src/App.tsx': BOARD_APP_TSX,
-    },
+    files: BOARD_FILES,
     initialPrompt:
       '构建一个 Linear 风格的四列敏捷研发任务看板，支持关键词搜索、优先级筛选、新建任务弹窗以及推进任务状态流转，数据接入云端持久化。',
-    plannerSummary: `1. **产品目标**：构建高密度、低噪点的 Linear 风格研发看板，突出任务编号、优先级与状态流转效率。
-2. **页面与交互模块**：顶部 Sprint 进度与搜索筛选工具栏、四列看板（Backlog / In Progress / In Review / Done）、一键流转下一阶段按钮、新建 Issue 弹窗。
-3. **数据集合规划（Atoms Cloud DB）**：\`tasks\`（任务编号、标题、状态、优先级、负责人、标签、估算点数）、\`sprints\`（冲刺周期元数据）。
-4. **文件变更计划**：\`src/types.ts\`、\`src/components/TaskCard.tsx\`、\`src/App.tsx\`。`,
+    plannerSummary: BOARD_PLANNER_SUMMARY,
     engineerSummary:
-      '已完成「Pulse 敏捷任务看板」多文件实现，所有任务实时存储于 `tasks` 云端集合。支持创建 Issue、推进状态列与删除，并在右侧 Database 面板同步可查。',
+      '已完成「Pulse 敏捷任务看板」多文件实现，所有任务实时存储于 `tasks` 云端集合。\n\n- **四列敏捷看板**：覆盖 Backlog / In Progress / In Review / Done，卡片呈现 Issue 编号、优先级与估算点数。\n- **快捷筛选与流转**：支持关键词实时搜索、优先级过滤、新建 Issue 弹窗及一键推进状态。\n- **涉及文件**：`src/types.ts`、`src/components/TaskCard.tsx`、`src/App.tsx`。',
+    durationMs: 34200,
+    seedSteps: buildSeedSteps(
+      'board',
+      '用户需要 Linear 风格的四列敏捷研发任务看板，重点在于高信息密度、清晰的优先级视觉编码和流畅的列间状态推进，所有任务和冲刺数据通过 src/lib/db.ts 存入 tasks 与 sprints 云端集合。',
+      BOARD_PLANNER_SUMMARY,
+      BOARD_FILES,
+      ['src/types.ts', 'src/components/TaskCard.tsx', 'src/App.tsx'],
+    ),
     records: [
       {
         collection: 'tasks',

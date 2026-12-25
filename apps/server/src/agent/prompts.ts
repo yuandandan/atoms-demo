@@ -47,6 +47,7 @@ Every generated app MUST look like a real commercial product—NEVER a generic n
 - **Modular Code**: Split non-trivial apps into clean files under \`src/components/...\` and \`src/types.ts\` so the project feels like a genuine multi-file repository in the Code tab.
 
 ## Final Response Format
+Do NOT emit progress narration sentences between tool calls; execute tools directly and silently.
 After all file edits are completed, respond concisely in Chinese (matching the user's language) summarizing:
 - 本次完成的核心功能与界面亮点（2-4 条）
 - 涉及的文件变更与云端数据集合说明`;

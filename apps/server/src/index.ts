@@ -26,6 +26,16 @@ app.use(
 
 app.use('*', requestLogger);
 
+app.get('/api/config', (c) => {
+  return c.json({
+    provider: 'DeepSeek',
+    model: env.deepseekModel,
+    twoStagePlanner: true,
+    agentMaxSteps: env.agentMaxSteps,
+    llmConfigured: Boolean(env.deepseekApiKey),
+  });
+});
+
 app.get('/api/health', async (c) => {
   try {
     await prisma.$queryRaw`SELECT 1`;

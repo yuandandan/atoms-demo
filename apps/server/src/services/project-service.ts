@@ -1,6 +1,7 @@
 import type { FileMap } from '@atoms-demo/shared';
 import { nanoid } from 'nanoid';
 import { EXAMPLE_PROJECTS, createStarterFiles } from '../agent/template.js';
+import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logInfo } from '../middleware/logger.js';
 
@@ -12,9 +13,48 @@ export const SYSTEM_OWNER_TOKEN = '__atoms_system_examples__';
  */
 export async function ensureExampleProjectsSeeded() {
   for (const def of EXAMPLE_PROJECTS) {
-    const existing = await prisma.project.findUnique({ where: { id: def.id } });
-    if (existing) continue;
+    const existing = await prisma.project.findUnique({
+      where: { id: def.id },
+      include: { messages: { orderBy: { createdAt: 'asc' } } },
+    });
 
+    if (existing) {
+      // Backfill rich trace steps & durationMs for existing seeded examples if missing
+      const hasRichTrace = existing.messages.some(
+        (m) => m.role === 'assistant' && Boolean(m.stepsJson) && m.durationMs !== null,
+      );
+      if (!hasRichTrace) {
+        const baseTime = existing.createdAt.getTime();
+        await prisma.$transaction(async (tx) => {
+          await tx.message.deleteMany({ where: { projectId: def.id } });
+          await tx.message.createMany({
+            data: [
+              {
+                projectId: def.id,
+                role: 'user',
+                content: def.initialPrompt,
+                createdAt: new Date(baseTime),
+              },
+              {
+                projectId: def.id,
+                role: 'assistant',
+                agentRole: 'engineer',
+                content: def.engineerSummary,
+                stepsJson: JSON.stringify(def.seedSteps),
+                versionNumber: 1,
+                durationMs: def.durationMs,
+                model: env.deepseekModel,
+                createdAt: new Date(baseTime + def.durationMs),
+              },
+            ],
+          });
+        });
+        logInfo('example_project_trace_backfilled', { projectId: def.id });
+      }
+      continue;
+    }
+
+    const baseTime = Date.now() - 120_000;
     await prisma.$transaction(async (tx) => {
       await tx.project.create({
         data: {
@@ -45,19 +85,18 @@ export async function ensureExampleProjectsSeeded() {
             projectId: def.id,
             role: 'user',
             content: def.initialPrompt,
-          },
-          {
-            projectId: def.id,
-            role: 'assistant',
-            agentRole: 'planner',
-            content: def.plannerSummary,
+            createdAt: new Date(baseTime),
           },
           {
             projectId: def.id,
             role: 'assistant',
             agentRole: 'engineer',
             content: def.engineerSummary,
+            stepsJson: JSON.stringify(def.seedSteps),
             versionNumber: 1,
+            durationMs: def.durationMs,
+            model: env.deepseekModel,
+            createdAt: new Date(baseTime + def.durationMs),
           },
         ],
       });
@@ -182,6 +221,9 @@ export async function forkProjectForOwner(
           content: m.content,
           stepsJson: m.stepsJson,
           versionNumber: m.versionNumber,
+          durationMs: m.durationMs,
+          model: m.model,
+          createdAt: m.createdAt,
         })),
       });
     }

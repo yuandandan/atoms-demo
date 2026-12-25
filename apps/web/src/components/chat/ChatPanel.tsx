@@ -2,26 +2,21 @@ import { type MessageStep, STARTER_PROMPTS } from '@atoms-demo/shared';
 import {
   AlertCircle,
   ArrowUp,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Compass,
-  Crosshair,
+  Check,
+  Copy,
   FileCode2,
   GitBranch,
   Layers,
-  Loader2,
   RefreshCw,
   RotateCcw,
-  Square,
-  Terminal,
-  X,
-  XCircle,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../../stores/workspace';
 import type { VersionSummary } from '../layout/TopToolbar';
+import { ExecutionTrace } from './ExecutionTrace';
+import { FloatingComposer } from './FloatingComposer';
 import { MarkdownText } from './MarkdownText';
+import { formatDuration, formatFullTimestamp, formatMessageTime } from './format-time';
 
 export interface ChatMessageItem {
   id: string;
@@ -30,6 +25,8 @@ export interface ChatMessageItem {
   content: string;
   steps: MessageStep[];
   versionNumber: number | null;
+  durationMs: number | null;
+  model: string | null;
   createdAt: string;
 }
 
@@ -46,172 +43,32 @@ interface ChatPanelProps {
   onRollbackVersion: (versionNumber: number) => void;
 }
 
-function PlannerCard({
-  content,
-  isStreaming = false,
-}: {
-  content: string;
-  isStreaming?: boolean;
-}) {
-  const [expanded, setExpanded] = useState(true);
+function CopyButton({ text, title = '复制内容' }: { text: string; title?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   return (
-    <div
-      className="rounded-xl border overflow-hidden"
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-subtle)',
-        boxShadow: 'var(--shadow-xs)',
-      }}
+    <button
+      onClick={() => void handleCopy()}
+      title={copied ? '已复制' : title}
+      className="p-1 rounded-md transition-colors hover:bg-[var(--bg-hover)] cursor-pointer inline-flex items-center justify-center"
+      style={{ color: copied ? 'var(--status-success)' : 'var(--text-muted)' }}
     >
-      <button
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      >
-        <div className="flex items-center gap-2">
-          <Compass className="w-3.5 h-3.5" style={{ color: 'var(--focus-ring)' }} />
-          <span className="text-[12px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Planner · 架构与数据规划
-          </span>
-          {isStreaming && (
-            <Loader2 className="w-3 h-3 animate-spin" style={{ color: 'var(--focus-ring)' }} />
-          )}
-        </div>
-        {expanded ? (
-          <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-        )}
-      </button>
-      {expanded && (
-        <div className="px-3.5 py-3">
-          <MarkdownText content={content} />
-        </div>
-      )}
-    </div>
+      {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+    </button>
   );
 }
 
-function ToolStepsCard({
-  steps,
-  defaultExpanded = false,
-}: {
-  steps: MessageStep[];
-  defaultExpanded?: boolean;
-}) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-
-  if (steps.length === 0) return null;
-
-  const runningCount = steps.filter((s) => s.status === 'running').length;
-  const errorCount = steps.filter((s) => s.status === 'error').length;
-
-  return (
-    <div
-      className="rounded-xl border overflow-hidden"
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-subtle)',
-      }}
-    >
-      <button
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
-        style={{ backgroundColor: 'var(--bg-subtle)' }}
-      >
-        <div className="flex items-center gap-2">
-          {runningCount > 0 ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--focus-ring)' }} />
-          ) : (
-            <Terminal className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
-          )}
-          <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-            {runningCount > 0
-              ? `Engineer 正在执行操作 (${steps.length} 步)...`
-              : `Engineer 执行记录 · ${steps.length} 步`}
-          </span>
-          {errorCount > 0 && (
-            <span
-              className="rounded px-1.5 py-px text-[10px] font-medium"
-              style={{
-                backgroundColor: 'var(--status-danger-bg)',
-                color: 'var(--status-danger)',
-              }}
-            >
-              {errorCount} 异常
-            </span>
-          )}
-        </div>
-        {expanded ? (
-          <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-        )}
-      </button>
-
-      {expanded && (
-        <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-          {steps.map((step) => (
-            <div
-              key={step.id}
-              className="px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                {step.status === 'running' ? (
-                  <Loader2
-                    className="w-3.5 h-3.5 animate-spin shrink-0"
-                    style={{ color: 'var(--focus-ring)' }}
-                  />
-                ) : step.status === 'success' ? (
-                  <CheckCircle2
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{ color: 'var(--status-success)' }}
-                  />
-                ) : (
-                  <XCircle
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{ color: 'var(--status-danger)' }}
-                  />
-                )}
-
-                <span
-                  className="font-mono text-[11px] font-medium shrink-0"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {step.toolName}
-                </span>
-
-                {(step.filePath || step.argsSummary) && (
-                  <span
-                    className="font-mono text-[11px] truncate px-1.5 py-0.5 rounded"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {step.filePath || step.argsSummary}
-                  </span>
-                )}
-              </div>
-
-              {step.summary && (
-                <span
-                  className="text-[11px] shrink-0 tabular-nums"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {step.summary}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function VersionMilestoneCard({
+function VersionInlineCapsule({
   versionNumber,
   versionInfo,
   isCurrent,
@@ -226,81 +83,96 @@ function VersionMilestoneCard({
 }) {
   return (
     <div
-      className="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3"
+      className="inline-flex flex-wrap items-center gap-2 rounded-full px-3 py-1 text-[11.5px] max-w-full min-w-0"
       style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-subtle)',
-        boxShadow: 'var(--shadow-xs)',
+        backgroundColor: 'var(--bg-subtle)',
+        color: 'var(--text-secondary)',
       }}
     >
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div
-          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            color: 'var(--text-primary)',
-          }}
-        >
-          <GitBranch className="w-3.5 h-3.5" />
-        </div>
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span
-              className="font-mono text-[11px] font-semibold px-1.5 py-px rounded tabular-nums"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              v{versionNumber}
-            </span>
-            <span
-              className="text-[12.5px] font-medium truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {versionInfo?.title || `应用快照 v${versionNumber}`}
-            </span>
-          </div>
-          <div
-            className="text-[11px] mt-0.5 flex items-center gap-2"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <FileCode2 className="w-3 h-3" />
-              {versionInfo?.changedFiles.length ?? 0} 个文件变更
-            </span>
-            {isCurrent && <span style={{ color: 'var(--status-success)' }}>· 当前工作区版本</span>}
-          </div>
-        </div>
-      </div>
+      <span
+        className="inline-flex items-center gap-1 font-mono font-semibold tabular-nums shrink-0"
+        style={{ color: 'var(--text-primary)' }}
+      >
+        <GitBranch className="w-3 h-3" style={{ color: 'var(--focus-ring)' }} />v{versionNumber}
+      </span>
+      <span className="truncate max-w-[200px]">
+        {versionInfo?.title || `快照 v${versionNumber}`}
+      </span>
+      <span
+        className="inline-flex items-center gap-1 text-[11px] tabular-nums shrink-0"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <FileCode2 className="w-3 h-3" />
+        {versionInfo?.changedFiles.length ?? 0} 文件
+      </span>
 
-      {!isCurrent && (
-        <div className="flex items-center gap-1.5 shrink-0">
+      {isCurrent ? (
+        <span
+          className="text-[11px] font-medium shrink-0"
+          style={{ color: 'var(--status-success)' }}
+        >
+          · 当前版本
+        </span>
+      ) : (
+        <span className="inline-flex items-center gap-1.5 ml-1 shrink-0">
           <button
             onClick={onPreview}
-            className="h-7 px-2.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
+            className="text-[11px] font-medium hover:underline cursor-pointer"
+            style={{ color: 'var(--text-secondary)' }}
           >
             预览
           </button>
+          <span style={{ color: 'var(--border-strong)' }}>·</span>
           <button
             onClick={onRollback}
-            className="h-7 px-2.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-opacity hover:opacity-90 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--accent-bg)',
-              color: 'var(--accent-fg)',
-            }}
+            className="text-[11px] font-medium inline-flex items-center gap-0.5 hover:underline cursor-pointer"
+            style={{ color: 'var(--focus-ring)' }}
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-2.5 h-2.5" />
             回滚
           </button>
-        </div>
+        </span>
       )}
     </div>
   );
+}
+
+/**
+ * Merges legacy separate `planner` messages into the immediately following `engineer`
+ * message's trace steps so older DB records seamlessly render in the frameless trace layout.
+ */
+function normalizeMessagesForDisplay(messages: ChatMessageItem[]): ChatMessageItem[] {
+  const result: ChatMessageItem[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]!;
+    if (msg.role === 'assistant' && msg.agentRole === 'planner') {
+      const next = messages[i + 1];
+      const planStep: MessageStep = {
+        id: `legacy_plan_${msg.id}`,
+        type: 'plan',
+        agent: 'planner',
+        label: '架构规划',
+        content: msg.content,
+        status: 'success',
+      };
+      if (next && next.role === 'assistant') {
+        result.push({
+          ...next,
+          steps: [planStep, ...next.steps],
+        });
+        i += 1;
+        continue;
+      }
+      result.push({
+        ...msg,
+        steps: [planStep],
+        content: '',
+      });
+      continue;
+    }
+    result.push(msg);
+  }
+  return result;
 }
 
 export function ChatPanel({
@@ -314,24 +186,26 @@ export function ChatPanel({
   onPreviewVersion,
   onRollbackVersion,
 }: ChatPanelProps) {
-  const { streaming, selectedElement, setSelectedElement } = useWorkspaceStore();
+  const { streaming, selectedElement, setSelectedElement, systemConfig } = useWorkspaceStore();
   const [input, setInput] = useState('');
   const scrollEndRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const autoScrollKey = `${messages.length}:${streaming.plannerText.length}:${streaming.engineerText.length}:${streaming.steps.length}`;
+  const displayMessages = useMemo(() => normalizeMessagesForDisplay(messages), [messages]);
+
+  const lastAssistantId = useMemo(() => {
+    for (let i = displayMessages.length - 1; i >= 0; i--) {
+      if (displayMessages[i]!.role === 'assistant') {
+        return displayMessages[i]!.id;
+      }
+    }
+    return null;
+  }, [displayMessages]);
+
+  const autoScrollKey = `${displayMessages.length}:${streaming.plannerText.length}:${streaming.engineerText.length}:${streaming.steps.length}`;
   useEffect(() => {
     if (!autoScrollKey) return;
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [autoScrollKey]);
-
-  const inputLen = input.length;
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || inputLen < 0) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
-  }, [inputLen]);
 
   function handleSubmit() {
     const trimmed = input.trim();
@@ -341,17 +215,18 @@ export function ChatPanel({
   }
 
   const versionMap = new Map(versions.map((v) => [v.versionNumber, v]));
-  const isEmptyProject = messages.length === 0 && !streaming.active;
+  const isEmptyProject = displayMessages.length === 0 && !streaming.active;
 
   return (
     <section
-      className="h-full flex flex-col min-w-0"
+      data-testid="chat-panel"
+      className="h-full flex flex-col min-w-0 max-w-full overflow-x-hidden"
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
       {/* Message Timeline or Empty Welcome */}
-      <div className="flex-1 overflow-y-auto px-4 py-5">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 max-w-full px-5 pt-5 pb-10">
         {isEmptyProject ? (
-          <div className="max-w-lg mx-auto py-4 space-y-6">
+          <div className="max-w-lg mx-auto py-4 space-y-6 min-w-0">
             <div className="space-y-2">
               <div
                 className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium"
@@ -381,7 +256,7 @@ export function ChatPanel({
                 <button
                   key={card.id}
                   onClick={() => onSendMessage(card.prompt)}
-                  className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer"
+                  className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer min-w-0"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-subtle)',
@@ -396,7 +271,7 @@ export function ChatPanel({
                       {card.category}
                     </span>
                     <ArrowUp
-                      className="w-3.5 h-3.5 rotate-45 opacity-0 group-hover:opacity-100 transition-opacity"
+                      className="w-3.5 h-3.5 rotate-45 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
                       style={{ color: 'var(--text-muted)' }}
                     />
                   </div>
@@ -417,116 +292,141 @@ export function ChatPanel({
             </div>
           </div>
         ) : (
-          <div className="space-y-4 max-w-2xl mx-auto">
-            {messages.map((msg) => {
+          <div className="space-y-6 max-w-2xl mx-auto min-w-0 w-full">
+            {displayMessages.map((msg) => {
               if (msg.role === 'user') {
                 return (
-                  <div key={msg.id} className="flex justify-end">
+                  <div
+                    key={msg.id}
+                    data-testid="user-message"
+                    className="flex flex-col items-end min-w-0 max-w-full"
+                  >
                     <div
-                      className="max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-[13px] leading-relaxed border"
+                      className="max-w-[88%] rounded-2xl px-4 py-2.5 text-[13.5px] leading-[1.65] break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
                       style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-user-bubble)',
                         color: 'var(--text-primary)',
                       }}
                     >
                       {msg.content}
                     </div>
+                    <div
+                      className="mt-1.5 flex items-center gap-1.5 pr-1 text-[11.5px] tabular-nums"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <span title={formatFullTimestamp(msg.createdAt)}>
+                        {formatMessageTime(msg.createdAt)}
+                      </span>
+                      <CopyButton text={msg.content} title="复制消息" />
+                    </div>
                   </div>
                 );
               }
 
-              if (msg.agentRole === 'planner') {
-                return <PlannerCard key={msg.id} content={msg.content} />;
-              }
+              const isLatestAssistant = msg.id === lastAssistantId && !streaming.active;
 
               return (
-                <div key={msg.id} className="space-y-2.5">
-                  {msg.steps.length > 0 && <ToolStepsCard steps={msg.steps} />}
-                  <div
-                    className="rounded-xl border px-3.5 py-3"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <MarkdownText content={msg.content} />
-                  </div>
-                  {msg.versionNumber && (
-                    <VersionMilestoneCard
-                      versionNumber={msg.versionNumber}
-                      versionInfo={versionMap.get(msg.versionNumber)}
-                      isCurrent={msg.versionNumber === currentVersion}
-                      onPreview={() => onPreviewVersion(msg.versionNumber!)}
-                      onRollback={() => onRollbackVersion(msg.versionNumber!)}
+                <div
+                  key={msg.id}
+                  data-testid="assistant-message"
+                  className="space-y-3 min-w-0 max-w-full"
+                >
+                  {msg.steps.length > 0 && (
+                    <ExecutionTrace
+                      steps={msg.steps}
+                      durationMs={msg.durationMs}
+                      defaultOpen={isLatestAssistant}
                     />
                   )}
+
+                  {msg.content && (
+                    <div className="min-w-0 max-w-full">
+                      <MarkdownText content={msg.content} />
+                    </div>
+                  )}
+
+                  {msg.versionNumber && (
+                    <div className="pt-0.5 min-w-0 max-w-full">
+                      <VersionInlineCapsule
+                        versionNumber={msg.versionNumber}
+                        versionInfo={versionMap.get(msg.versionNumber)}
+                        isCurrent={msg.versionNumber === currentVersion}
+                        onPreview={() => onPreviewVersion(msg.versionNumber!)}
+                        onRollback={() => onRollbackVersion(msg.versionNumber!)}
+                      />
+                    </div>
+                  )}
+
+                  {/* Restrained Assistant Metadata Footer */}
+                  <div
+                    className="flex items-center gap-2 pt-0.5 text-[11.5px] tabular-nums"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <span title={formatFullTimestamp(msg.createdAt)}>
+                      {formatMessageTime(msg.createdAt)}
+                    </span>
+                    {msg.durationMs !== null && msg.durationMs > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>用时 {formatDuration(msg.durationMs)}</span>
+                      </>
+                    )}
+                    <CopyButton text={msg.content} title="复制回复" />
+                  </div>
                 </div>
               );
             })}
 
-            {/* Active Streaming Turn */}
+            {/* Active Streaming Turn (matches persisted frameless layout seamlessly) */}
             {streaming.active && (
-              <div className="space-y-3">
+              <div className="space-y-5 min-w-0 max-w-full">
                 {streaming.lastUserPrompt && (
-                  <div className="flex justify-end">
+                  <div className="flex flex-col items-end min-w-0 max-w-full">
                     <div
-                      className="max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-[13px] leading-relaxed border"
+                      className="max-w-[88%] rounded-2xl px-4 py-2.5 text-[13.5px] leading-[1.65] break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
                       style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-user-bubble)',
                         color: 'var(--text-primary)',
                       }}
                     >
                       {streaming.lastUserPrompt}
                     </div>
+                    {streaming.userMessageCreatedAt && (
+                      <div
+                        className="mt-1.5 flex items-center gap-1.5 pr-1 text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span title={formatFullTimestamp(streaming.userMessageCreatedAt)}>
+                          {formatMessageTime(streaming.userMessageCreatedAt)}
+                        </span>
+                        <CopyButton text={streaming.lastUserPrompt} title="复制消息" />
+                      </div>
+                    )}
                   </div>
                 )}
 
-                <div
-                  className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <Loader2
-                    className="w-3.5 h-3.5 animate-spin"
-                    style={{ color: 'var(--focus-ring)' }}
+                <div className="space-y-3 min-w-0 max-w-full">
+                  <ExecutionTrace
+                    steps={streaming.steps}
+                    isStreaming={true}
+                    startedAt={streaming.startedAt}
+                    stageLabel={streaming.stageLabel}
+                    defaultOpen={true}
                   />
-                  <span>{streaming.stageLabel || '正在处理...'}</span>
+
+                  {streaming.engineerText && (
+                    <div className="min-w-0 max-w-full">
+                      <MarkdownText content={streaming.engineerText} />
+                    </div>
+                  )}
                 </div>
-
-                {streaming.plannerText && (
-                  <PlannerCard
-                    content={streaming.plannerText}
-                    isStreaming={streaming.stage === 'planner'}
-                  />
-                )}
-
-                {streaming.steps.length > 0 && (
-                  <ToolStepsCard steps={streaming.steps} defaultExpanded={true} />
-                )}
-
-                {streaming.engineerText && (
-                  <div
-                    className="rounded-xl border px-3.5 py-3"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <MarkdownText content={streaming.engineerText} />
-                  </div>
-                )}
               </div>
             )}
 
             {/* Stream Error + Retry */}
             {streaming.error && !streaming.active && (
               <div
-                className="rounded-xl border p-3.5 flex items-start justify-between gap-3"
+                className="rounded-xl border p-3.5 flex items-start justify-between gap-3 min-w-0 max-w-full"
                 style={{
                   backgroundColor: 'var(--status-danger-bg)',
                   borderColor: 'var(--status-danger-border)',
@@ -537,9 +437,11 @@ export function ChatPanel({
                     className="w-4 h-4 shrink-0 mt-0.5"
                     style={{ color: 'var(--status-danger)' }}
                   />
-                  <div className="text-[12.5px]" style={{ color: 'var(--status-danger)' }}>
+                  <div className="text-[12.5px] min-w-0" style={{ color: 'var(--status-danger)' }}>
                     <div className="font-semibold">生成中断</div>
-                    <div className="mt-0.5 break-all opacity-90">{streaming.error}</div>
+                    <div className="mt-0.5 break-all [overflow-wrap:anywhere] opacity-90">
+                      {streaming.error}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -562,132 +464,18 @@ export function ChatPanel({
         )}
       </div>
 
-      {/* Bottom Composer Card */}
-      <div
-        className="shrink-0 p-3 border-t"
-        style={{
-          backgroundColor: 'var(--bg-canvas)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        {isExample && (
-          <div
-            className="mb-2 px-3 py-1.5 rounded-lg border text-[11.5px] flex items-center justify-between"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>当前为预置示例项目 · 发消息或编辑代码将自动静默 Fork 到你的个人工作区</span>
-          </div>
-        )}
-
-        <div
-          className="rounded-xl border transition-colors"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-strong)',
-            boxShadow: 'var(--shadow-xs)',
-          }}
-        >
-          {/* Selected Element Pill */}
-          {selectedElement && (
-            <div
-              className="px-3 pt-2.5 flex items-center gap-2"
-              data-testid="selected-element-pill"
-            >
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium border max-w-full"
-                style={{
-                  backgroundColor: 'var(--focus-soft)',
-                  borderColor: 'var(--focus-ring)',
-                  color: 'var(--focus-ring)',
-                }}
-              >
-                <Crosshair className="w-3 h-3 shrink-0" />
-                <span className="font-mono">&lt;{selectedElement.tagName}&gt;</span>
-                {selectedElement.text && (
-                  <span className="truncate max-w-[200px]">"{selectedElement.text}"</span>
-                )}
-                <button
-                  onClick={() => setSelectedElement(null)}
-                  className="ml-0.5 rounded-full p-0.5 hover:bg-black/10 cursor-pointer"
-                  title="移除选中元素上下文"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            </div>
-          )}
-
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            rows={2}
-            disabled={streaming.active}
-            data-testid="chat-input"
-            placeholder={
-              selectedElement
-                ? `描述你想如何调整选中的 <${selectedElement.tagName}> 元素...`
-                : '描述你想构建的功能或修改意见，例如：给预约列表增加导出 CSV 按钮...'
-            }
-            className="w-full resize-none bg-transparent px-3.5 py-2.5 text-[13.5px] leading-relaxed focus:outline-none"
-            style={{ color: 'var(--text-primary)' }}
-          />
-
-          <div className="px-3 pb-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              <kbd
-                className="font-mono px-1 py-0.5 rounded border text-[10px]"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-              >
-                ⌘↵
-              </kbd>{' '}
-              发送
-            </span>
-
-            {streaming.active ? (
-              <button
-                onClick={onStopStreaming}
-                data-testid="stop-btn"
-                className="h-7 px-3 rounded-lg flex items-center gap-1.5 text-[12px] font-medium transition-opacity hover:opacity-90 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--status-danger)',
-                  color: '#ffffff',
-                }}
-              >
-                <Square className="w-3 h-3 fill-current" />
-                <span>Stop</span>
-              </button>
-            ) : (
-              <button
-                onClick={handleSubmit}
-                disabled={!input.trim()}
-                data-testid="send-btn"
-                className="h-7 px-3 rounded-lg flex items-center gap-1.5 text-[12px] font-medium transition-opacity disabled:opacity-40 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent-bg)',
-                  color: 'var(--accent-fg)',
-                }}
-              >
-                <ArrowUp className="w-3.5 h-3.5" />
-                <span>发送</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      {/* Elevated Floating Composer */}
+      <FloatingComposer
+        input={input}
+        onChangeInput={setInput}
+        onSubmit={handleSubmit}
+        onStopStreaming={onStopStreaming}
+        isStreaming={streaming.active}
+        isExample={isExample}
+        selectedElement={selectedElement}
+        onClearSelectedElement={() => setSelectedElement(null)}
+        systemConfig={systemConfig}
+      />
     </section>
   );
 }
