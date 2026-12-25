@@ -14,6 +14,7 @@ import {
   FolderTree,
   Image as ImageIcon,
   Loader2,
+  Minimize2,
   Terminal,
   XCircle,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ interface ExecutionTraceProps {
 
 function getActionLabel(step: MessageStep): string {
   if (step.label) return step.label;
+  if (step.type === 'compaction') return '上下文压缩';
   if (step.type === 'thinking') return '思考';
   if (step.type === 'plan') return '架构规划';
   switch (step.toolName) {
@@ -66,6 +68,7 @@ function StepTypeIcon({ step }: { step: MessageStep }) {
   if (step.status === 'running') {
     return <Loader2 className={`${iconClass} animate-spin`} style={style} />;
   }
+  if (step.type === 'compaction') return <Minimize2 className={iconClass} style={style} />;
   if (step.type === 'thinking') return <Brain className={iconClass} style={style} />;
   if (step.type === 'plan') return <Compass className={iconClass} style={style} />;
   switch (step.toolName) {
@@ -95,6 +98,9 @@ function extractCleanPreview(text: string): string {
 }
 
 function buildStepPreviewText(step: MessageStep): string {
+  if (step.type === 'compaction') {
+    return step.summary || extractCleanPreview(step.content || '') || '已归档早期对话上下文';
+  }
   if (step.type === 'thinking' || step.type === 'plan') {
     const clean = extractCleanPreview(step.content || '');
     return clean || '正在整理思路...';
@@ -119,6 +125,7 @@ function buildSecondarySummary(
   isStreaming: boolean,
   stageLabel?: string,
 ): string {
+  const hasCompaction = steps.some((s) => s.type === 'compaction');
   const hasPlan = steps.some((s) => s.type === 'plan');
   const hasThinking = steps.some((s) => s.type === 'thinking');
   const toolSteps = steps.filter((s) => s.type === 'tool');
@@ -133,6 +140,7 @@ function buildSecondarySummary(
   }
 
   const parts: string[] = [];
+  if (hasCompaction) parts.push('压缩了上下文');
   if (hasPlan) parts.push('完成了规划');
   else if (hasThinking) parts.push('进行了深度思考');
   if (toolSteps.length > 0) parts.push(`调用了 ${toolSteps.length} 次工具`);
@@ -146,7 +154,7 @@ function buildSecondarySummary(
 }
 
 function hasExpandableDetail(step: MessageStep): boolean {
-  if (step.type === 'thinking' || step.type === 'plan') {
+  if (step.type === 'thinking' || step.type === 'plan' || step.type === 'compaction') {
     return Boolean(step.content?.trim());
   }
   if (step.detail) {
@@ -244,7 +252,7 @@ function ImageSearchResultGrid({ images }: { images: ImageSearchResult[] }) {
 }
 
 function StepDetailDrawer({ step }: { step: MessageStep }) {
-  if (step.type === 'thinking' || step.type === 'plan') {
+  if (step.type === 'thinking' || step.type === 'plan' || step.type === 'compaction') {
     return (
       <div
         className="ml-3 mt-1 mb-2 pl-3 border-l min-w-0 max-w-full"

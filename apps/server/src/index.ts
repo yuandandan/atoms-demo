@@ -1,3 +1,4 @@
+import { REASONING_EFFORTS } from '@atoms-demo/shared';
 import { serve } from '@hono/node-server';
 import { trpcServer } from '@hono/trpc-server';
 import { Hono } from 'hono';
@@ -36,6 +37,9 @@ app.get('/api/config', (c) => {
     llmConfigured: Boolean(env.deepseekApiKey),
     visionEnabled: true,
     imageSearchProvider: getEffectiveImageSearchProvider(),
+    contextWindowTokens: env.contextWindowTokens,
+    defaultReasoningEffort: env.defaultReasoningEffort,
+    supportedReasoningEfforts: [...REASONING_EFFORTS],
   });
 });
 

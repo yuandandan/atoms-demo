@@ -8,16 +8,19 @@ datasource db {
 }
 
 model Project {
-  id             String           @id @default(cuid())
-  ownerToken     String           @map("owner_token")
-  name           String
-  description    String           @default("")
-  template       String           @default("react-tailwind-db")
-  filesJson      String           @map("files_json")
-  currentVersion Int              @default(1) @map("current_version")
-  isExample      Boolean          @default(false) @map("is_example")
-  createdAt      DateTime         @default(now()) @map("created_at")
-  updatedAt      DateTime         @updatedAt @map("updated_at")
+  id                    String           @id @default(cuid())
+  ownerToken            String           @map("owner_token")
+  name                  String
+  description           String           @default("")
+  template              String           @default("react-tailwind-db")
+  filesJson             String           @map("files_json")
+  currentVersion        Int              @default(1) @map("current_version")
+  isExample             Boolean          @default(false) @map("is_example")
+  contextSummary        String?          @map("context_summary")
+  contextCompactedCount Int              @default(0) @map("context_compacted_count")
+  lastContextTokens     Int?             @map("last_context_tokens")
+  createdAt             DateTime         @default(now()) @map("created_at")
+  updatedAt             DateTime         @updatedAt @map("updated_at")
 
   messages   Message[]
   versions   ProjectVersion[]
@@ -37,10 +40,13 @@ model Message {
   content         String
   stepsJson       String?  @map("steps_json")
   attachmentsJson String?  @map("attachments_json")
-  versionNumber   Int?     @map("version_number")
-  durationMs      Int?     @map("duration_ms")
-  model           String?
-  createdAt       DateTime @default(now()) @map("created_at")
+  versionNumber    Int?     @map("version_number")
+  durationMs       Int?     @map("duration_ms")
+  model            String?
+  promptTokens     Int?     @map("prompt_tokens")
+  completionTokens Int?     @map("completion_tokens")
+  reasoningEffort  String?  @map("reasoning_effort")
+  createdAt        DateTime @default(now()) @map("created_at")
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 

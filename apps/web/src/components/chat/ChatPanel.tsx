@@ -1,7 +1,9 @@
 import {
   type ChatAttachment,
+  type ContextUsageInfo,
   DEFAULT_IMAGE_ONLY_PROMPT,
   type MessageStep,
+  type ReasoningEffort,
   STARTER_PROMPTS,
   UPLOAD_LIMITS,
 } from '@atoms-demo/shared';
@@ -24,7 +26,13 @@ import type { VersionSummary } from '../layout/TopToolbar';
 import { ExecutionTrace } from './ExecutionTrace';
 import { FloatingComposer, type PendingUploadItem } from './FloatingComposer';
 import { MarkdownText } from './MarkdownText';
-import { formatDuration, formatFullTimestamp, formatMessageTime } from './format-time';
+import {
+  formatDuration,
+  formatFullTimestamp,
+  formatMessageTime,
+  formatReasoningEffortLabel,
+  formatTokenCount,
+} from './format-time';
 
 export interface ChatMessageItem {
   id: string;
@@ -36,6 +44,9 @@ export interface ChatMessageItem {
   versionNumber: number | null;
   durationMs: number | null;
   model: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningEffort: ReasoningEffort | null;
   createdAt: string;
 }
 
@@ -51,6 +62,9 @@ interface ChatPanelProps {
   messages: ChatMessageItem[];
   versions: VersionSummary[];
   currentVersion: number;
+  contextUsage: ContextUsageInfo | null;
+  isCompacting: boolean;
+  onCompactContext: () => void;
   onSendMessage: (text: string, attachments?: ChatAttachment[]) => void;
   onStopStreaming: () => void;
   onRetryLast: () => void;
@@ -298,13 +312,23 @@ export function ChatPanel({
   messages,
   versions,
   currentVersion,
+  contextUsage,
+  isCompacting,
+  onCompactContext,
   onSendMessage,
   onStopStreaming,
   onRetryLast,
   onPreviewVersion,
   onRollbackVersion,
 }: ChatPanelProps) {
-  const { streaming, selectedElement, setSelectedElement, systemConfig } = useWorkspaceStore();
+  const {
+    streaming,
+    selectedElement,
+    setSelectedElement,
+    systemConfig,
+    reasoningEffort,
+    setReasoningEffort,
+  } = useWorkspaceStore();
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
@@ -558,21 +582,63 @@ export function ChatPanel({
                   )}
 
                   {/* Restrained Assistant Metadata Footer */}
-                  <div
-                    className="flex items-center gap-2 pt-0.5 text-[11.5px] tabular-nums"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <span title={formatFullTimestamp(msg.createdAt)}>
-                      {formatMessageTime(msg.createdAt)}
-                    </span>
-                    {msg.durationMs !== null && msg.durationMs > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>用时 {formatDuration(msg.durationMs)}</span>
-                      </>
-                    )}
-                    <CopyButton text={msg.content} title="复制回复" />
-                  </div>
+                  {(() => {
+                    const pTokens = msg.promptTokens ?? 0;
+                    const cTokens = msg.completionTokens ?? 0;
+                    const totalTokens = pTokens + cTokens;
+                    const tokenTooltip =
+                      totalTokens > 0
+                        ? `输入 ${pTokens.toLocaleString()} · 输出 ${cTokens.toLocaleString()} · 合计 ${totalTokens.toLocaleString()} tokens`
+                        : undefined;
+                    return (
+                      <div
+                        data-testid="assistant-meta-footer"
+                        className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span
+                          className="whitespace-nowrap"
+                          title={formatFullTimestamp(msg.createdAt)}
+                        >
+                          {formatMessageTime(msg.createdAt)}
+                        </span>
+                        {msg.durationMs !== null && msg.durationMs > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="whitespace-nowrap">
+                              用时 {formatDuration(msg.durationMs)}
+                            </span>
+                          </>
+                        )}
+                        {totalTokens > 0 && (
+                          <>
+                            <span>·</span>
+                            <span
+                              data-testid="message-token-usage"
+                              title={tokenTooltip}
+                              className="font-mono text-[11px] whitespace-nowrap cursor-default transition-colors hover:text-[var(--text-secondary)]"
+                            >
+                              {formatTokenCount(totalTokens)} tokens
+                            </span>
+                          </>
+                        )}
+                        {msg.reasoningEffort && (
+                          <span
+                            data-testid="message-reasoning-badge"
+                            title={`推理强度：${formatReasoningEffortLabel(msg.reasoningEffort)}`}
+                            className="px-1.5 py-0.5 rounded font-mono text-[10px] font-medium leading-none whitespace-nowrap"
+                            style={{
+                              backgroundColor: 'var(--bg-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {formatReasoningEffortLabel(msg.reasoningEffort)}
+                          </span>
+                        )}
+                        <CopyButton text={msg.content} title="复制回复" />
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -682,6 +748,11 @@ export function ChatPanel({
         selectedElement={selectedElement}
         onClearSelectedElement={() => setSelectedElement(null)}
         systemConfig={systemConfig}
+        reasoningEffort={reasoningEffort}
+        onChangeReasoningEffort={setReasoningEffort}
+        contextUsage={contextUsage}
+        isCompacting={isCompacting}
+        onCompactContext={onCompactContext}
         attachments={attachments}
         pendingUploads={pendingUploads}
         uploadError={uploadError}

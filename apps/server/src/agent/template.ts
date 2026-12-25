@@ -1,4 +1,4 @@
-import type { FileMap, MessageStep } from '@atoms-demo/shared';
+import type { FileMap, MessageStep, ReasoningEffort } from '@atoms-demo/shared';
 
 export const STARTER_PACKAGE_JSON = JSON.stringify(
   {
@@ -1429,6 +1429,10 @@ export interface ExampleSeedDefinition {
   plannerSummary: string;
   engineerSummary: string;
   durationMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningEffort: ReasoningEffort;
+  lastContextTokens: number;
   seedSteps: MessageStep[];
   records: Array<{ collection: string; data: Record<string, unknown> }>;
 }
@@ -1543,6 +1547,10 @@ export const EXAMPLE_PROJECTS: ExampleSeedDefinition[] = [
     engineerSummary:
       '已完成「Kōhī Roastery Studio」多文件应用构建，并接入 Atoms Cloud 持久化 `bookings` 与 `menu_items` 两个集合。\n\n- **席位预约与状态流转**：支持按日期、时段、人数与席位偏好提交预约，并在预约队列中一键切换「待确认 / 已确认 / 已完成 / 已取消」状态。\n- **当季手冲豆单**：展示产区、处理法、风味笔记与价格，支持与预约表单联动浏览。\n- **涉及文件**：`src/types.ts`、`src/components/MenuShowcase.tsx`、`src/App.tsx`。',
     durationMs: 28400,
+    promptTokens: 11840,
+    completionTokens: 4320,
+    reasoningEffort: 'high',
+    lastContextTokens: 14280,
     seedSteps: buildSeedSteps(
       'coffee',
       '用户希望构建日系极简精品咖啡馆「Kōhī Roastery Studio」的在线预约与手冲豆单系统。需要将预约记录（bookings）和风味豆单（menu_items）全部通过 src/lib/db.ts 持久化至云端集合，并保持克制温暖的编辑风视觉层级。',
@@ -1660,6 +1668,10 @@ export const EXAMPLE_PROJECTS: ExampleSeedDefinition[] = [
     engineerSummary:
       '已完成「Pulse 敏捷任务看板」多文件实现，所有任务实时存储于 `tasks` 云端集合。\n\n- **四列敏捷看板**：覆盖 Backlog / In Progress / In Review / Done，卡片呈现 Issue 编号、优先级与估算点数。\n- **快捷筛选与流转**：支持关键词实时搜索、优先级过滤、新建 Issue 弹窗及一键推进状态。\n- **涉及文件**：`src/types.ts`、`src/components/TaskCard.tsx`、`src/App.tsx`。',
     durationMs: 34200,
+    promptTokens: 13620,
+    completionTokens: 5180,
+    reasoningEffort: 'high',
+    lastContextTokens: 16450,
     seedSteps: buildSeedSteps(
       'board',
       '用户需要 Linear 风格的四列敏捷研发任务看板，重点在于高信息密度、清晰的优先级视觉编码和流畅的列间状态推进，所有任务和冲刺数据通过 src/lib/db.ts 存入 tasks 与 sprints 云端集合。',

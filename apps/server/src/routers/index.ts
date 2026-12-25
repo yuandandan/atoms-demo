@@ -1,12 +1,19 @@
 import {
   APP_DATA_LIMITS,
   PROTECTED_FILES,
+  REASONING_EFFORTS,
+  type ReasoningEffort,
   VFS_LIMITS,
   isValidCollectionName,
   normalizeVfsPath,
 } from '@atoms-demo/shared';
 import { TRPCError, initTRPC } from '@trpc/server';
 import { z } from 'zod';
+import {
+  MIN_MESSAGES_FOR_MANUAL_COMPACT,
+  compactProjectContextManually,
+  computeContextUsage,
+} from '../agent/context-manager.js';
 import { env, getEffectiveImageSearchProvider } from '../config.js';
 import {
   parseAttachmentsJson,
@@ -39,6 +46,9 @@ export const appRouter = router({
       llmConfigured: Boolean(env.deepseekApiKey),
       visionEnabled: true,
       imageSearchProvider: getEffectiveImageSearchProvider(),
+      contextWindowTokens: env.contextWindowTokens,
+      defaultReasoningEffort: env.defaultReasoningEffort,
+      supportedReasoningEfforts: [...REASONING_EFFORTS],
     })),
   }),
 
@@ -124,15 +134,29 @@ export const appRouter = router({
           throw new TRPCError({ code: 'FORBIDDEN', message: 'No access to this project' });
         }
 
+        const files = parseFilesJson(project.filesJson);
+        const contextUsage = computeContextUsage({
+          files,
+          messages: project.messages.map((m) => ({ role: m.role, content: m.content })),
+          contextSummary: project.contextSummary,
+          contextCompactedCount: project.contextCompactedCount,
+          lastContextTokens: project.lastContextTokens,
+          isExample: project.isExample,
+        });
+
         return {
           id: project.id,
           name: project.name,
           description: project.description,
           template: project.template,
-          files: parseFilesJson(project.filesJson),
+          files,
           currentVersion: project.currentVersion,
           isExample: project.isExample,
           recordCount: project._count.appRecords,
+          contextSummary: project.contextSummary ?? null,
+          contextCompactedCount: project.contextCompactedCount,
+          lastContextTokens: project.lastContextTokens ?? null,
+          contextUsage,
           createdAt: project.createdAt.toISOString(),
           updatedAt: project.updatedAt.toISOString(),
           messages: project.messages.map((m) => ({
@@ -145,6 +169,9 @@ export const appRouter = router({
             versionNumber: m.versionNumber,
             durationMs: m.durationMs ?? null,
             model: m.model ?? null,
+            promptTokens: m.promptTokens ?? null,
+            completionTokens: m.completionTokens ?? null,
+            reasoningEffort: (m.reasoningEffort as ReasoningEffort | null) ?? null,
             createdAt: m.createdAt.toISOString(),
           })),
           versions: project.versions.map((v) => ({
@@ -329,6 +356,40 @@ export const appRouter = router({
           title: versionTitle,
           changedFiles,
         };
+      }),
+
+    compactContext: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+        }),
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return await compactProjectContextManually(input.projectId, input.ownerToken);
+        } catch (err) {
+          const code = err instanceof Error ? err.message : '';
+          if (code === 'PROJECT_NOT_FOUND') {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+          }
+          if (code === 'PROJECT_FORBIDDEN') {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Cannot compact example or foreign project',
+            });
+          }
+          if (code === 'NOT_ENOUGH_MESSAGES') {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: `未压缩对话不足 ${MIN_MESSAGES_FOR_MANUAL_COMPACT} 条，暂无需压缩`,
+            });
+          }
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: err instanceof Error ? err.message : 'Context compaction failed',
+          });
+        }
       }),
   }),
 

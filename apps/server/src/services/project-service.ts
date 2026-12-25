@@ -20,35 +20,53 @@ export async function ensureExampleProjectsSeeded() {
     });
 
     if (existing) {
-      // Backfill rich trace steps & durationMs for existing seeded examples if missing
+      // Backfill rich trace steps, durationMs, token usage & context tokens for existing seeded examples
       const hasRichTrace = existing.messages.some(
-        (m) => m.role === 'assistant' && Boolean(m.stepsJson) && m.durationMs !== null,
+        (m) =>
+          m.role === 'assistant' &&
+          Boolean(m.stepsJson) &&
+          m.durationMs !== null &&
+          m.promptTokens !== null &&
+          m.completionTokens !== null &&
+          Boolean(m.reasoningEffort),
       );
-      if (!hasRichTrace) {
+      const needsContextTokens = existing.lastContextTokens === null;
+      if (!hasRichTrace || needsContextTokens) {
         const baseTime = existing.createdAt.getTime();
         await prisma.$transaction(async (tx) => {
-          await tx.message.deleteMany({ where: { projectId: def.id } });
-          await tx.message.createMany({
-            data: [
-              {
-                projectId: def.id,
-                role: 'user',
-                content: def.initialPrompt,
-                createdAt: new Date(baseTime),
-              },
-              {
-                projectId: def.id,
-                role: 'assistant',
-                agentRole: 'engineer',
-                content: def.engineerSummary,
-                stepsJson: JSON.stringify(def.seedSteps),
-                versionNumber: 1,
-                durationMs: def.durationMs,
-                model: env.deepseekModel,
-                createdAt: new Date(baseTime + def.durationMs),
-              },
-            ],
-          });
+          if (needsContextTokens) {
+            await tx.project.update({
+              where: { id: def.id },
+              data: { lastContextTokens: def.lastContextTokens },
+            });
+          }
+          if (!hasRichTrace) {
+            await tx.message.deleteMany({ where: { projectId: def.id } });
+            await tx.message.createMany({
+              data: [
+                {
+                  projectId: def.id,
+                  role: 'user',
+                  content: def.initialPrompt,
+                  createdAt: new Date(baseTime),
+                },
+                {
+                  projectId: def.id,
+                  role: 'assistant',
+                  agentRole: 'engineer',
+                  content: def.engineerSummary,
+                  stepsJson: JSON.stringify(def.seedSteps),
+                  versionNumber: 1,
+                  durationMs: def.durationMs,
+                  model: env.deepseekModel,
+                  promptTokens: def.promptTokens,
+                  completionTokens: def.completionTokens,
+                  reasoningEffort: def.reasoningEffort,
+                  createdAt: new Date(baseTime + def.durationMs),
+                },
+              ],
+            });
+          }
         });
         logInfo('example_project_trace_backfilled', { projectId: def.id });
       }
@@ -67,6 +85,7 @@ export async function ensureExampleProjectsSeeded() {
           filesJson: JSON.stringify(def.files),
           currentVersion: 1,
           isExample: true,
+          lastContextTokens: def.lastContextTokens,
         },
       });
 
@@ -97,6 +116,9 @@ export async function ensureExampleProjectsSeeded() {
             versionNumber: 1,
             durationMs: def.durationMs,
             model: env.deepseekModel,
+            promptTokens: def.promptTokens,
+            completionTokens: def.completionTokens,
+            reasoningEffort: def.reasoningEffort,
             createdAt: new Date(baseTime + def.durationMs),
           },
         ],
@@ -188,6 +210,9 @@ export async function forkProjectForOwner(
         filesJson: JSON.stringify(filesToUse),
         currentVersion: source.currentVersion,
         isExample: false,
+        contextSummary: source.contextSummary,
+        contextCompactedCount: source.contextCompactedCount,
+        lastContextTokens: source.lastContextTokens,
       },
     });
 
@@ -225,6 +250,9 @@ export async function forkProjectForOwner(
           versionNumber: m.versionNumber,
           durationMs: m.durationMs,
           model: m.model,
+          promptTokens: m.promptTokens,
+          completionTokens: m.completionTokens,
+          reasoningEffort: m.reasoningEffort,
           createdAt: m.createdAt,
         })),
       });

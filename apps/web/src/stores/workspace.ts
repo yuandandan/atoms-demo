@@ -1,11 +1,13 @@
-import type {
-  ChatAttachment,
-  FileMap,
-  MessageStep,
-  PreviewErrorInfo,
-  SelectedElementInfo,
-  SystemConfigInfo,
-  ToolStepDetail,
+import {
+  type ChatAttachment,
+  type FileMap,
+  type MessageStep,
+  type PreviewErrorInfo,
+  REASONING_EFFORTS,
+  type ReasoningEffort,
+  type SelectedElementInfo,
+  type SystemConfigInfo,
+  type ToolStepDetail,
 } from '@atoms-demo/shared';
 import { create } from 'zustand';
 
@@ -45,11 +47,25 @@ const INITIAL_STREAMING: StreamingState = {
   lastUserAttachments: [],
 };
 
+const REASONING_EFFORT_STORAGE_KEY = 'atoms_demo_reasoning_effort';
+
 function readInitialTheme(): ThemeMode {
   try {
     return localStorage.getItem('atoms_demo_theme') === 'dark' ? 'dark' : 'light';
   } catch {
     return 'light';
+  }
+}
+
+function readStoredReasoningEffort(): ReasoningEffort | null {
+  try {
+    const raw = localStorage.getItem(REASONING_EFFORT_STORAGE_KEY);
+    if (raw && (REASONING_EFFORTS as readonly string[]).includes(raw)) {
+      return raw as ReasoningEffort;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -75,6 +91,7 @@ interface WorkspaceStore {
   streaming: StreamingState;
   previewNonce: number;
   systemConfig: SystemConfigInfo | null;
+  reasoningEffort: ReasoningEffort;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -91,12 +108,14 @@ interface WorkspaceStore {
   clearPreviewErrors: () => void;
   bumpPreviewNonce: () => void;
   setSystemConfig: (config: SystemConfigInfo) => void;
+  setReasoningEffort: (effort: ReasoningEffort) => void;
 
   startStreaming: (userPrompt: string, attachments?: ChatAttachment[]) => void;
   setStreamingRunMeta: (runId: string, model?: string, startedAt?: string) => void;
   setStreamingStage: (agent: 'planner' | 'engineer', label: string) => void;
   appendReasoningDelta: (agent: 'planner' | 'engineer', stepId: string, delta: string) => void;
   appendStreamingText: (agent: 'planner' | 'engineer', delta: string) => void;
+  addCompactionStep: (step: MessageStep) => void;
   addToolStep: (step: MessageStep) => void;
   updateToolStep: (
     toolCallId: string,
@@ -126,6 +145,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   streaming: { ...INITIAL_STREAMING },
   previewNonce: 0,
   systemConfig: null,
+  reasoningEffort: readStoredReasoningEffort() ?? 'high',
 
   setTheme: (theme) => {
     try {
@@ -208,7 +228,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
 
   clearPreviewErrors: () => set({ previewErrors: [] }),
   bumpPreviewNonce: () => set((state) => ({ previewNonce: state.previewNonce + 1 })),
-  setSystemConfig: (systemConfig) => set({ systemConfig }),
+  setSystemConfig: (systemConfig) =>
+    set((state) => {
+      const stored = readStoredReasoningEffort();
+      return {
+        systemConfig,
+        reasoningEffort: stored ?? systemConfig.defaultReasoningEffort ?? state.reasoningEffort,
+      };
+    }),
+
+  setReasoningEffort: (reasoningEffort) => {
+    try {
+      localStorage.setItem(REASONING_EFFORT_STORAGE_KEY, reasoningEffort);
+    } catch {
+      // ignore storage errors
+    }
+    set({ reasoningEffort });
+  },
 
   startStreaming: (userPrompt, attachments = []) => {
     const now = Date.now();
@@ -325,6 +361,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
         },
       };
     }),
+
+  addCompactionStep: (step) =>
+    set((state) => ({
+      streaming: {
+        ...state.streaming,
+        steps: [...state.streaming.steps, step],
+      },
+    })),
 
   addToolStep: (step) =>
     set((state) => {

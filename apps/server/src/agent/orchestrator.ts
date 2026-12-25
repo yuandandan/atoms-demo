@@ -1,10 +1,10 @@
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   type ChatAttachment,
   type ChatRequest,
   DEFAULT_IMAGE_ONLY_PROMPT,
   type FileMap,
   type MessageStep,
+  type ReasoningEffort,
   type SseEvent,
 } from '@atoms-demo/shared';
 import { type CoreMessage, type ImagePart, type TextPart, generateText, streamText } from 'ai';
@@ -13,14 +13,15 @@ import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logError, logInfo } from '../middleware/logger.js';
 import { readUploadedImageByUrl } from '../services/upload-service.js';
+import {
+  buildSystemPromptWithSummary,
+  computeContextUsage,
+  formatWorkspaceSummary,
+  maybeAutoCompactProject,
+} from './context-manager.js';
+import { getDeepSeekModel } from './llm.js';
 import { ENGINEER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT } from './prompts.js';
 import { type VfsWorkspace, createVfsTools } from './tools.js';
-
-const deepseekProvider = createOpenAICompatible({
-  name: 'deepseek',
-  apiKey: env.deepseekApiKey,
-  baseURL: env.deepseekBaseUrl,
-});
 
 function isDefaultProjectName(name: string): boolean {
   const trimmed = name.trim();
@@ -64,11 +65,11 @@ async function autoRenameProject(
     const timer = setTimeout(() => titleController.abort(), 15_000);
     try {
       const result = await generateText({
-        model: deepseekProvider(env.deepseekModel),
+        model: getDeepSeekModel('none'),
         system:
           '你是一个应用产品命名专家。根据用户的首条应用构建需求，提炼一个精炼、专业、直观的中文应用名称（4-12个字）。只输出名称本身，绝对不要加引号、书名号、标点符号、序号或解释。例如：赛博极光作品集、手冲咖啡在线预约、月度预算记账本。',
         prompt: `用户需求：${userMessage.slice(0, 600)}`,
-        maxTokens: 512,
+        maxTokens: 256,
         temperature: 0.2,
         abortSignal: titleController.signal,
       });
@@ -149,13 +150,6 @@ function buildVersionTitle(
   return `${clean.slice(0, 26)}…`;
 }
 
-function formatWorkspaceSummary(files: FileMap): string {
-  return Object.entries(files)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([p, content]) => `- ${p} (${content.split('\n').length} lines)`)
-    .join('\n');
-}
-
 function buildUserContextPrompt(req: ChatRequest, effectiveMessage: string): string {
   const parts: string[] = [effectiveMessage];
 
@@ -227,7 +221,6 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     include: {
       messages: {
         orderBy: { createdAt: 'asc' },
-        take: 14,
       },
     },
   });
@@ -245,11 +238,14 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     return;
   }
 
+  const reasoningEffort: ReasoningEffort = request.reasoningEffort ?? env.defaultReasoningEffort;
+
   emit({
     type: 'run_started',
     runId,
     projectId,
     model: env.deepseekModel,
+    reasoningEffort,
     startedAt: new Date(startedAt).toISOString(),
   });
 
@@ -280,16 +276,59 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
 
   const attachmentImageParts = await loadAttachmentImageParts(request.attachments);
   const userPromptWithContext = buildUserContextPrompt(request, effectiveUserMessage);
-  const recentHistory: CoreMessage[] = project.messages.slice(-8).map((m) => ({
-    role: m.role as 'user' | 'assistant',
-    content: m.content.slice(0, 1800),
-  }));
 
   let plannerText = '';
   let engineerText = '';
   const traceSteps: MessageStep[] = [];
   let promptTokens = 0;
   let completionTokens = 0;
+  let lastStepContextTokens = 0;
+
+  let activeContextSummary: string | null = project.contextSummary ?? null;
+  let activeCompactedCount = project.contextCompactedCount ?? 0;
+
+  // Auto-compact older messages when context usage >= 65% or uncompacted messages > 10
+  const compactResult = await maybeAutoCompactProject({
+    projectId,
+    files: workspace.files,
+    allMessages: project.messages.map((m) => ({ role: m.role, content: m.content })),
+    contextSummary: activeContextSummary,
+    contextCompactedCount: activeCompactedCount,
+    lastContextTokens: project.lastContextTokens,
+    incomingUserMessage: userPromptWithContext,
+    signal: combinedController.signal,
+  });
+
+  activeContextSummary = compactResult.summary;
+  activeCompactedCount = compactResult.compactedCount;
+
+  if (compactResult.compacted && compactResult.summary) {
+    const compactStepId = `compact_${nanoid(8)}`;
+    const compactSummaryLabel = `已归档 ${compactResult.newlyCompactedCount} 条早期对话`;
+    traceSteps.push({
+      id: compactStepId,
+      type: 'compaction',
+      label: '上下文压缩',
+      summary: compactSummaryLabel,
+      content: compactResult.summary,
+      status: 'success',
+      durationMs: compactResult.durationMs,
+    });
+    emit({
+      type: 'context_compacted',
+      stepId: compactStepId,
+      compactedCount: compactResult.compactedCount,
+      newlyCompactedCount: compactResult.newlyCompactedCount,
+      summary: compactResult.summary,
+      durationMs: compactResult.durationMs,
+      contextUsage: compactResult.contextUsage,
+    });
+  }
+
+  const activeHistory: CoreMessage[] = compactResult.remainingMessages.map((m) => ({
+    role: m.role as 'user' | 'assistant',
+    content: m.content.slice(0, 4000),
+  }));
 
   let activeThinkingId: string | null = null;
   let activeThinkingStart = 0;
@@ -338,7 +377,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
   }
 
   try {
-    const model = deepseekProvider(env.deepseekModel);
+    const model = getDeepSeekModel(reasoningEffort);
     const runPlanner = shouldRunPlanner(request, workspace.files, project.messages.length);
 
     // ==========================================================
@@ -354,18 +393,35 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
 
       const plannerUserText = `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}\n\nUser request:\n${userPromptWithContext}`;
       const plannerMessages: CoreMessage[] = [
-        ...recentHistory,
+        ...activeHistory,
         {
           role: 'user',
           content: buildMultimodalUserContent(plannerUserText, attachmentImageParts),
         },
       ];
 
+      let plannerStepRecorded = false;
       const plannerStream = streamText({
         model,
-        system: PLANNER_SYSTEM_PROMPT,
+        system: buildSystemPromptWithSummary(
+          PLANNER_SYSTEM_PROMPT,
+          activeContextSummary,
+          activeCompactedCount,
+        ),
         messages: plannerMessages,
         abortSignal: combinedController.signal,
+        onStepFinish: (step) => {
+          const p = step.usage?.promptTokens || 0;
+          const c = step.usage?.completionTokens || 0;
+          if (p > 0 || c > 0) {
+            plannerStepRecorded = true;
+            promptTokens += p;
+            completionTokens += c;
+            if (p > 0) {
+              lastStepContextTokens = p + c;
+            }
+          }
+        },
       });
 
       for await (const part of plannerStream.fullStream) {
@@ -392,10 +448,17 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         });
       }
 
-      const planUsage = await plannerStream.usage.catch(() => null);
-      if (planUsage) {
-        promptTokens += planUsage.promptTokens || 0;
-        completionTokens += planUsage.completionTokens || 0;
+      if (!plannerStepRecorded) {
+        const planUsage = await plannerStream.usage.catch(() => null);
+        if (planUsage) {
+          const p = planUsage.promptTokens || 0;
+          const c = planUsage.completionTokens || 0;
+          promptTokens += p;
+          completionTokens += c;
+          if (p > 0) {
+            lastStepContextTokens = p + c;
+          }
+        }
       }
     }
 
@@ -406,6 +469,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         runId,
         durationMs: Date.now() - startedAt,
         model: env.deepseekModel,
+        reasoningEffort,
         finishedAt: new Date().toISOString(),
       });
       return;
@@ -503,20 +567,38 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       .join('\n');
 
     const engineerMessages: CoreMessage[] = [
-      ...recentHistory,
+      ...activeHistory,
       {
         role: 'user',
         content: buildMultimodalUserContent(engineerUserText, attachmentImageParts),
       },
     ];
 
+    let engineerStepsRecorded = false;
     const engineerStream = streamText({
       model,
-      system: ENGINEER_SYSTEM_PROMPT,
+      system: buildSystemPromptWithSummary(
+        ENGINEER_SYSTEM_PROMPT,
+        activeContextSummary,
+        activeCompactedCount,
+      ),
       messages: engineerMessages,
       tools,
       maxSteps: env.agentMaxSteps,
       abortSignal: combinedController.signal,
+      onStepFinish: (step) => {
+        const p = step.usage?.promptTokens || 0;
+        const c = step.usage?.completionTokens || 0;
+        if (p > 0 || c > 0) {
+          engineerStepsRecorded = true;
+          promptTokens += p;
+          completionTokens += c;
+          // Single-step context window occupancy is determined by the latest LLM call
+          if (p > 0) {
+            lastStepContextTokens = p + c;
+          }
+        }
+      },
     });
 
     for await (const part of engineerStream.fullStream) {
@@ -531,10 +613,30 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     }
     closeActiveThinking();
 
-    const engUsage = await engineerStream.usage.catch(() => null);
-    if (engUsage) {
-      promptTokens += engUsage.promptTokens || 0;
-      completionTokens += engUsage.completionTokens || 0;
+    if (!engineerStepsRecorded) {
+      const steps = await engineerStream.steps.catch(() => []);
+      if (steps.length > 0) {
+        for (const step of steps) {
+          const p = step.usage?.promptTokens || 0;
+          const c = step.usage?.completionTokens || 0;
+          promptTokens += p;
+          completionTokens += c;
+          if (p > 0) {
+            lastStepContextTokens = p + c;
+          }
+        }
+      } else {
+        const engUsage = await engineerStream.usage.catch(() => null);
+        if (engUsage) {
+          const p = engUsage.promptTokens || 0;
+          const c = engUsage.completionTokens || 0;
+          promptTokens += p;
+          completionTokens += c;
+          if (p > 0) {
+            lastStepContextTokens = p + c;
+          }
+        }
+      }
     }
 
     if (combinedController.signal.aborted) {
@@ -544,6 +646,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         runId,
         durationMs: Date.now() - startedAt,
         model: env.deepseekModel,
+        reasoningEffort,
         finishedAt: new Date().toISOString(),
       });
       return;
@@ -577,6 +680,9 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         ? JSON.stringify(request.attachments)
         : null;
 
+    const persistedLastContextTokens =
+      lastStepContextTokens > 0 ? lastStepContextTokens : (project.lastContextTokens ?? null);
+
     await prisma.$transaction(async (tx) => {
       await tx.message.create({
         data: {
@@ -598,6 +704,9 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           versionNumber: nextVersion ?? null,
           durationMs: totalDurationMs,
           model: env.deepseekModel,
+          promptTokens: promptTokens > 0 ? promptTokens : null,
+          completionTokens: completionTokens > 0 ? completionTokens : null,
+          reasoningEffort,
           createdAt: assistantCreatedAt,
         },
       });
@@ -618,6 +727,14 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           data: {
             filesJson: JSON.stringify(workspace.files),
             currentVersion: nextVersion,
+            lastContextTokens: persistedLastContextTokens,
+          },
+        });
+      } else if (persistedLastContextTokens !== null) {
+        await tx.project.update({
+          where: { id: projectId },
+          data: {
+            lastContextTokens: persistedLastContextTokens,
           },
         });
       }
@@ -632,16 +749,35 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       });
     }
 
+    const totalTokens = promptTokens + completionTokens;
+    const updatedMessagesForUsage = [
+      ...project.messages.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: effectiveUserMessage },
+      { role: 'assistant', content: finalEngineerText },
+    ];
+    const finalContextUsage = computeContextUsage({
+      files: workspace.files,
+      messages: updatedMessagesForUsage,
+      contextSummary: activeContextSummary,
+      contextCompactedCount: activeCompactedCount,
+      lastContextTokens: persistedLastContextTokens,
+      isExample: project.isExample,
+    });
+
     logInfo('agent_run_completed', {
       runId,
       projectId,
       model: env.deepseekModel,
+      reasoningEffort,
       durationMs: totalDurationMs,
       traceSteps: traceSteps.length,
       changedFilesCount: changedFiles.length,
       versionNumber: nextVersion ?? null,
       promptTokens,
       completionTokens,
+      totalTokens,
+      lastStepContextTokens: persistedLastContextTokens,
+      contextPercent: finalContextUsage.percent,
     });
 
     emit({
@@ -650,8 +786,10 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       versionNumber: nextVersion,
       durationMs: totalDurationMs,
       model: env.deepseekModel,
+      reasoningEffort,
       finishedAt: finishedAtIso,
-      usage: { promptTokens, completionTokens },
+      usage: { promptTokens, completionTokens, totalTokens },
+      contextUsage: finalContextUsage,
     });
   } catch (err) {
     await renamePromise.catch(() => {});

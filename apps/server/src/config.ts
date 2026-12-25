@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ImageSearchProvider } from '@atoms-demo/shared';
+import type { ImageSearchProvider, ReasoningEffort } from '@atoms-demo/shared';
 import dotenv from 'dotenv';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +27,19 @@ function parseImageSearchProvider(raw: string | undefined): ImageSearchProviderP
   return 'auto';
 }
 
+function parseReasoningEffort(raw: string | undefined, fallback: ReasoningEffort): ReasoningEffort {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (
+    normalized === 'none' ||
+    normalized === 'low' ||
+    normalized === 'medium' ||
+    normalized === 'high'
+  ) {
+    return normalized;
+  }
+  return fallback;
+}
+
 export const env = {
   port: parsePositiveInt(process.env.SERVER_PORT ?? process.env.PORT, 3001),
   databaseUrl: process.env.DATABASE_URL ?? 'file:./dev.db',
@@ -36,6 +49,8 @@ export const env = {
     '',
   ),
   deepseekModel: process.env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+  contextWindowTokens: parsePositiveInt(process.env.CONTEXT_WINDOW_TOKENS, 128_000),
+  defaultReasoningEffort: parseReasoningEffort(process.env.DEFAULT_REASONING_EFFORT, 'high'),
   agentMaxSteps: parsePositiveInt(process.env.AGENT_MAX_STEPS, 50),
   agentTimeoutMs: parsePositiveInt(process.env.AGENT_TIMEOUT_MS, 300_000),
   rateLimitMaxPerHour: parsePositiveInt(process.env.RATE_LIMIT_MAX_PER_HOUR, 60),

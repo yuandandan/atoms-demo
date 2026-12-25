@@ -26,6 +26,31 @@ export type AllowedImageMimeType = (typeof UPLOAD_LIMITS.ALLOWED_MIME_TYPES)[num
 
 export type ImageSearchProvider = 'unsplash' | 'pexels' | 'wikimedia';
 
+export const REASONING_EFFORTS = ['none', 'low', 'medium', 'high'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+
+export interface ContextUsageBreakdown {
+  systemAndFilesTokens: number;
+  summaryTokens: number;
+  historyTokens: number;
+}
+
+export interface ContextUsageInfo {
+  usedTokens: number;
+  maxTokens: number;
+  percent: number;
+  compactedCount: number;
+  activeMessageCount: number;
+  totalMessageCount: number;
+  hasSummary: boolean;
+  summaryPreview?: string;
+  canCompact: boolean;
+  compactDisabledReason?: string;
+  isEstimated: boolean;
+  breakdown: ContextUsageBreakdown;
+}
+
 /** Files that cannot be overwritten or deleted by the Agent or manual editor */
 export const PROTECTED_FILES = new Set<string>(['src/lib/preview-bridge.ts', 'src/lib/db.ts']);
 
@@ -138,7 +163,7 @@ export type ToolStepDetail = z.infer<typeof toolStepDetailSchema>;
 
 export const messageStepSchema = z.object({
   id: z.string(),
-  type: z.enum(['stage', 'thinking', 'plan', 'tool']),
+  type: z.enum(['stage', 'thinking', 'plan', 'tool', 'compaction']),
   agent: z.enum(['planner', 'engineer']).optional(),
   label: z.string().optional(),
   content: z.string().optional(),
@@ -162,6 +187,9 @@ export interface SystemConfigInfo {
   llmConfigured: boolean;
   visionEnabled: boolean;
   imageSearchProvider: ImageSearchProvider;
+  contextWindowTokens: number;
+  defaultReasoningEffort: ReasoningEffort;
+  supportedReasoningEfforts: ReasoningEffort[];
 }
 
 export const DEFAULT_IMAGE_ONLY_PROMPT = '请参考这张图片来设计和实现界面';
@@ -172,6 +200,7 @@ export const chatRequestSchema = z
     ownerToken: z.string().min(4).max(128),
     message: z.string().max(8000).default(''),
     mode: z.enum(['auto', 'resolve', 'engineer']).default('auto'),
+    reasoningEffort: reasoningEffortSchema.optional(),
     selectedElement: selectedElementSchema.optional(),
     previewError: previewErrorSchema.optional(),
     attachments: z
@@ -212,7 +241,17 @@ export type SseEvent =
       runId: string;
       projectId: string;
       model?: string;
+      reasoningEffort?: ReasoningEffort;
       startedAt?: string;
+    }
+  | {
+      type: 'context_compacted';
+      stepId: string;
+      compactedCount: number;
+      newlyCompactedCount: number;
+      summary: string;
+      durationMs?: number;
+      contextUsage: ContextUsageInfo;
     }
   | {
       type: 'agent_stage';
@@ -274,11 +313,14 @@ export type SseEvent =
       versionNumber?: number;
       durationMs?: number;
       model?: string;
+      reasoningEffort?: ReasoningEffort;
       finishedAt?: string;
       usage?: {
         promptTokens: number;
         completionTokens: number;
+        totalTokens: number;
       };
+      contextUsage?: ContextUsageInfo;
     };
 
 // ============================================================

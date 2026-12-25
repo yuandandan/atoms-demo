@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from '@atoms-demo/shared';
+
 export function formatDuration(ms: number): string {
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
   if (totalSeconds < 60) {
@@ -42,4 +44,25 @@ export function formatFullTimestamp(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+export function formatTokenCount(tokens: number): string {
+  const safe = Math.max(0, Math.round(tokens));
+  if (safe < 1000) return String(safe);
+  if (safe >= 100_000) return `${Math.round(safe / 1000)}k`;
+  const k = safe / 1000;
+  return `${k.toFixed(1).replace(/\.0$/, '')}k`;
+}
+
+export function formatReasoningEffortLabel(effort: ReasoningEffort): string {
+  switch (effort) {
+    case 'none':
+      return 'Off';
+    case 'low':
+      return 'Low';
+    case 'medium':
+      return 'Medium';
+    case 'high':
+      return 'High';
+  }
 }

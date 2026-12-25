@@ -1,6 +1,7 @@
 import type {
   ChatAttachment,
   ChatRequest,
+  ContextUsageInfo,
   PreviewErrorInfo,
   SseEvent,
   SystemConfigInfo,
@@ -30,6 +31,7 @@ interface LoadedProject {
   currentVersion: number;
   isExample: boolean;
   recordCount: number;
+  contextUsage: ContextUsageInfo;
   messages: ChatMessageItem[];
   versions: VersionSummary[];
   deployment: {
@@ -62,12 +64,14 @@ export function WorkspacePage() {
     setStreamingStage,
     appendReasoningDelta,
     appendStreamingText,
+    addCompactionStep,
     addToolStep,
     updateToolStep,
     setStreamingError,
     finishStreaming,
     resetStreaming,
     setSystemConfig,
+    reasoningEffort,
   } = useWorkspaceStore();
 
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
@@ -75,6 +79,7 @@ export function WorkspacePage() {
   const [totalDbRecords, setTotalDbRecords] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
   const [savingCode, setSavingCode] = useState(false);
+  const [compactingContext, setCompactingContext] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -119,6 +124,7 @@ export function WorkspacePage() {
         currentVersion: data.currentVersion,
         isExample: data.isExample,
         recordCount: data.recordCount,
+        contextUsage: data.contextUsage,
         messages: data.messages,
         versions: data.versions,
         deployment: data.deployment,
@@ -369,6 +375,18 @@ export function WorkspacePage() {
           case 'run_started':
             setStreamingRunMeta(ev.runId, ev.model, ev.startedAt);
             break;
+          case 'context_compacted':
+            addCompactionStep({
+              id: ev.stepId,
+              type: 'compaction',
+              label: '上下文压缩',
+              summary: `已归档 ${ev.newlyCompactedCount} 条早期对话`,
+              content: ev.summary,
+              status: 'success',
+              durationMs: ev.durationMs,
+            });
+            setCurrentProject((prev) => (prev ? { ...prev, contextUsage: ev.contextUsage } : prev));
+            break;
           case 'agent_stage':
             setStreamingStage(ev.agent, ev.label);
             break;
@@ -414,6 +432,11 @@ export function WorkspacePage() {
             setStreamingError(ev.message);
             break;
           case 'run_finished':
+            if (ev.contextUsage) {
+              setCurrentProject((prev) =>
+                prev ? { ...prev, contextUsage: ev.contextUsage! } : prev,
+              );
+            }
             finishStreaming();
             break;
         }
@@ -442,6 +465,7 @@ export function WorkspacePage() {
       }
     },
     [
+      addCompactionStep,
       addToolStep,
       appendReasoningDelta,
       appendStreamingText,
@@ -471,6 +495,7 @@ export function WorkspacePage() {
       ownerToken,
       message: text,
       mode: selectedElement ? 'engineer' : 'auto',
+      reasoningEffort,
       selectedElement: selectedElement ?? undefined,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
     };
@@ -484,9 +509,31 @@ export function WorkspacePage() {
       ownerToken,
       message: `请修复预览报错：${err.message}`,
       mode: 'resolve',
+      reasoningEffort,
       previewError: err,
     };
     void executeChat(req);
+  }
+
+  async function handleCompactContext() {
+    if (!currentProject || compactingContext) return;
+    setCompactingContext(true);
+    try {
+      const res = await trpc.project.compactContext.mutate({
+        projectId: currentProject.id,
+        ownerToken,
+      });
+      setCurrentProject((prev) =>
+        prev && prev.id === res.projectId ? { ...prev, contextUsage: res.contextUsage } : prev,
+      );
+      showToast(
+        `已压缩归档 ${res.newlyCompactedCount} 条早期对话，上下文占比 ${res.contextUsage.percent.toFixed(1)}%`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '上下文压缩失败');
+    } finally {
+      setCompactingContext(false);
+    }
   }
 
   function handleStopStreaming() {
@@ -548,6 +595,9 @@ export function WorkspacePage() {
             messages={currentProject.messages}
             versions={currentProject.versions}
             currentVersion={currentProject.currentVersion}
+            contextUsage={currentProject.contextUsage}
+            isCompacting={compactingContext}
+            onCompactContext={() => void handleCompactContext()}
             onSendMessage={handleSendMessage}
             onStopStreaming={handleStopStreaming}
             onRetryLast={handleRetryLast}

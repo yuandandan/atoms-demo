@@ -12,6 +12,9 @@
   - **6 个内置工具**：5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）+ 1 个真实图库搜索工具（`searchImages`）：拦截 `../` 路径穿越、禁止篡改受保护底座文件（`src/lib/preview-bridge.ts`、`src/lib/db.ts`）、禁止删除入口文件、单文件 ≤ 100KB、总文件数 ≤ 50。
   - **多模态图片上传交互**：聊天框支持点击选图、`Cmd/Ctrl+V` 粘贴剪贴板图片与拖拽上传（支持 PNG/JPG/WebP/GIF，单张 ≤ 5MB，最多 4 张），支持带图空文本发送、消息气泡内缩略图 + Lightbox 大图预览与刷新持久还原；图片通过 `POST /api/uploads` 落盘，同时注入 Planner / Engineer 多模态上下文，并经宿主 `postMessage` 桥接支持将用户上传图片直接安全嵌入 Sandpack 预览与 `/share/:slug` 页面。
   - **开箱即用 `searchImages` 真实配图工具**：配置 `UNSPLASH_ACCESS_KEY` 或 `PEXELS_API_KEY` 时自动走对应官方图库 API；零配置无 Key 时自动无感降级至免费稳定的 Wikimedia Commons 高清摄影搜索，执行轨迹中可展开缩略图画廊并一键复制链接，彻底杜绝 AI 编造 404 裂图。
+  - **模型推理强度（Reasoning Effort）可配可切**：支持 `none`（关闭思考最快）/ `low`（轻量思考）/ `medium`（均衡思考）/ `high`（深度思考）四档，后端通过自定义 fetch 注入 OpenAI-Compatible `reasoning_effort` 参数真实生效于 Planner 与 Engineer，前端模型徽章处一键切换并持久化至 `localStorage`。
+  - **上下文窗口可视化 & 自动/手动压缩**：严格区分「单步上下文窗口占用」与「本轮多步累计 Token 消耗」，在底部模型徽章正前方提供微缩圆环 + 百分比指示器及构成明细 Popover；当上下文占用 ≥ 65% 或未压缩对话 > 10 条时自动压缩较早历史为结构化 `contextSummary`（保留最近 6 条原文并写入执行轨迹），同时支持 `project.compactContext` 手动一键压缩。
+  - **每轮 Token 用量持久化与展示**：精确累加 Planner + Engineer 全步骤输入/输出 Token 与推理强度并持久化至 SQLite，在每条 AI 回复底部展示耗时、总 Token（悬浮查看输入/输出明细）与推理强度标签。
   - 宽松可配置步数上限（`AGENT_MAX_STEPS=50`）与超时保护（`AGENT_TIMEOUT_MS=300000`），前端随时点击 `Stop` 立即通过 `AbortController` 中止服务端流。
 - **迷你「Atoms Cloud」数据底座 + Database 面板**：
   - 后端基于 `app_records` 表提供 REST（`/api/app-data/:projectId/:collection`）与 tRPC 管理接口，内置记录体积（≤ 16KB）与容量（≤ 500 条/项目）防护。
@@ -116,6 +119,8 @@ cp apps/server/.env.example apps/server/.env
 DEEPSEEK_API_KEY=your_api_key_here
 DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
 DEEPSEEK_MODEL=deepseek-chat
+CONTEXT_WINDOW_TOKENS=128000
+DEFAULT_REASONING_EFFORT=high
 SERVER_PORT=3001
 DATABASE_URL="file:./dev.db"
 AGENT_MAX_STEPS=50
@@ -163,10 +168,12 @@ atoms-demo/
 │   │       ├── config.ts           # 环境变量加载与校验
 │   │       ├── db.ts               # Prisma 客户端与安全 JSON 工具
 │   │       ├── agent/
-│   │       │   ├── orchestrator.ts # 两阶段多模态 Agent (Planner -> Engineer) 与原子落库
-│   │       │   ├── tools.ts        # 5 个 VFS 文件工具 + searchImages 搜图工具
-│   │       │   ├── prompts.ts      # Planner & Engineer System Prompt（含 UI 规范、搜图与 db SDK 约定）
-│   │       │   └── template.ts     # Starter Template + 2 个内置示例项目与真实初始记录
+│   │       │   ├── orchestrator.ts    # 两阶段多模态 Agent (Planner -> Engineer)、Token 计量与原子落库
+│   │       │   ├── context-manager.ts # 上下文窗口估算、自动/手动压缩与摘要注入引擎
+│   │       │   ├── llm.ts             # DeepSeek OpenAI-Compatible 提供器（支持 reasoning_effort 注入）
+│   │       │   ├── tools.ts           # 5 个 VFS 文件工具 + searchImages 搜图工具
+│   │       │   ├── prompts.ts         # Planner & Engineer System Prompt（含 UI 规范、搜图与 db SDK 约定）
+│   │       │   └── template.ts        # Starter Template + 2 个内置示例项目与真实初始记录
 │   │       ├── routers/index.ts    # tRPC 路由 (project / version / deployment / appData)
 │   │       ├── routes/             # /api/chat (SSE)、/api/uploads (图片上传) & /api/app-data (REST)
 │   │       ├── services/           # 幂等 Seed、静默 Fork、图片存储与多级图库搜索 (Unsplash/Pexels/Wikimedia)
