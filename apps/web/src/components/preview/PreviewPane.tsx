@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Smartphone,
+  Sparkles,
   Tablet,
   Wrench,
   X,
@@ -25,11 +26,13 @@ import {
   buildSandpackFiles,
 } from '../../lib/sandpack-files';
 import { type ViewportSize, useWorkspaceStore } from '../../stores/workspace';
+import { BuildingCanvas } from '../launchpad/BuildingCanvas';
 
 interface PreviewPaneProps {
   projectId: string;
   files: FileMap;
   deploymentSlug: string | null;
+  isInitialTemplate?: boolean;
   onResolveError: (err: PreviewErrorInfo) => void;
   onExitVersionPreview: () => void;
   onRollbackVersion: (versionNumber: number) => void;
@@ -112,6 +115,7 @@ export function PreviewPane({
   projectId,
   files,
   deploymentSlug,
+  isInitialTemplate = false,
   onResolveError,
   onExitVersionPreview,
   onRollbackVersion,
@@ -139,10 +143,23 @@ export function PreviewPane({
   // does not tear down and recreate its bundler iframe on incremental edits.
   const providerKey = `${projectId}-${previewNonce}`;
   const [bridgeReady, setBridgeReady] = useState(false);
+  const [manualPeekPreview, setManualPeekPreview] = useState(false);
 
   useEffect(() => {
-    if (providerKey) setBridgeReady(false);
+    if (providerKey) {
+      setBridgeReady(false);
+      setManualPeekPreview(false);
+    }
   }, [providerKey]);
+
+  // Reset manual peek when a new initial build starts
+  useEffect(() => {
+    if (streaming.active && isInitialTemplate) {
+      setManualPeekPreview(false);
+    }
+  }, [streaming.active, isInitialTemplate]);
+
+  const showBuildingCanvas = isInitialTemplate && !manualPeekPreview;
 
   const initialFilesRef = useRef<{ key: string; files: Record<string, { code: string }> }>({
     key: '',
@@ -352,14 +369,14 @@ export function PreviewPane({
         </div>
       )}
 
-      {/* Sandpack Canvas */}
-      <div className="flex-1 min-h-0 p-3 flex justify-center overflow-hidden">
+      {/* Sandpack Canvas + Theme-Adaptive Live Building Overlay */}
+      <div className="flex-1 min-h-0 p-3 flex justify-center overflow-hidden relative">
         <div
-          className={`${frameWidthClass} h-full rounded-xl border overflow-hidden transition-all duration-200 ${bridgeReady ? 'atoms-preview-ready' : ''}`}
+          className={`${frameWidthClass} h-full rounded-xl border overflow-hidden transition-all duration-200 relative ${bridgeReady ? 'atoms-preview-ready' : ''}`}
           style={{
             borderColor: selectMode ? 'var(--focus-ring)' : 'var(--border-subtle)',
             boxShadow: 'var(--shadow-sm)',
-            backgroundColor: '#ffffff',
+            backgroundColor: showBuildingCanvas ? 'var(--bg-canvas)' : '#ffffff',
           }}
         >
           {Object.keys(initialSandpackFiles).length > 0 && (
@@ -383,6 +400,35 @@ export function PreviewPane({
                 showSandpackErrorOverlay={false}
               />
             </SandpackProvider>
+          )}
+
+          {/* Theme-Adaptive AI Building Canvas before first business app renders */}
+          {showBuildingCanvas && (
+            <BuildingCanvas
+              isStreaming={streaming.active}
+              stage={streaming.stage}
+              stageLabel={streaming.stageLabel}
+              startedAt={streaming.startedAt}
+              steps={streaming.steps}
+              onPeekPreview={() => setManualPeekPreview(true)}
+            />
+          )}
+
+          {/* Return to Building Canvas pill when user manually peeked during initial build */}
+          {!showBuildingCanvas && isInitialTemplate && streaming.active && (
+            <button
+              type="button"
+              onClick={() => setManualPeekPreview(false)}
+              className="absolute bottom-3.5 right-3.5 z-20 h-7 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer shadow-sm"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <Sparkles className="w-3 h-3" style={{ color: 'var(--focus-ring)' }} />
+              <span>返回构建画布</span>
+            </button>
           )}
         </div>
       </div>

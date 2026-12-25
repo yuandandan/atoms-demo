@@ -54,6 +54,20 @@
     rgba(15, 23, 42, 0.07);
   --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.14);
 
+  /* Launchpad atmospheric tokens (Light) */
+  --lp-dot-color: rgba(15, 23, 42, 0.085);
+  --lp-grid-line: rgba(15, 23, 42, 0.04);
+  --lp-orb-1: rgba(56, 189, 248, 0.22);
+  --lp-orb-2: rgba(52, 211, 153, 0.18);
+  --lp-orb-3: rgba(251, 146, 60, 0.16);
+  --lp-mouse-glow: rgba(37, 99, 235, 0.085);
+  --lp-surface-glass: rgba(255, 255, 255, 0.82);
+  --lp-card-bg: rgba(255, 255, 255, 0.88);
+  --lp-card-hover-shadow: 0 14px 36px rgba(15, 23, 42, 0.09), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --lp-hero-grad-from: #2563eb;
+  --lp-hero-grad-via: #0ea5e9;
+  --lp-hero-grad-to: #059669;
+
   color-scheme: light;
 }
 
@@ -104,6 +118,20 @@
   --shadow-composer: 0 18px 46px rgba(0, 0, 0, 0.72), 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px
     rgba(255, 255, 255, 0.11);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65);
+
+  /* Launchpad atmospheric tokens (Dark) */
+  --lp-dot-color: rgba(255, 255, 255, 0.08);
+  --lp-grid-line: rgba(255, 255, 255, 0.03);
+  --lp-orb-1: rgba(79, 70, 229, 0.22);
+  --lp-orb-2: rgba(6, 182, 212, 0.16);
+  --lp-orb-3: rgba(245, 158, 11, 0.11);
+  --lp-mouse-glow: rgba(96, 165, 250, 0.11);
+  --lp-surface-glass: rgba(19, 19, 22, 0.78);
+  --lp-card-bg: rgba(22, 22, 27, 0.84);
+  --lp-card-hover-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.32);
+  --lp-hero-grad-from: #60a5fa;
+  --lp-hero-grad-via: #22d3ee;
+  --lp-hero-grad-to: #34d399;
 
   color-scheme: dark;
 }
@@ -190,4 +218,219 @@
 .atoms-preview-ready .sp-overlay {
   display: none !important;
   pointer-events: none !important;
+}
+
+/* ============================================================
+   Launchpad Atmospheric Canvas, Orbit Emblem & Motion Tokens
+   ============================================================ */
+
+.launchpad-dot-grid {
+  background-image: radial-gradient(var(--lp-dot-color) 1px, transparent 1px),
+    linear-gradient(to right, var(--lp-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--lp-grid-line) 1px, transparent 1px);
+  background-size: 24px 24px, 96px 96px, 96px 96px;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 24%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 24%, #000 35%, transparent 100%);
+}
+
+@keyframes lp-orb-drift-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(32px, -22px, 0) scale(1.06);
+  }
+}
+
+@keyframes lp-orb-drift-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-28px, 24px, 0) scale(1.08);
+  }
+}
+
+@keyframes lp-orb-drift-c {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(20px, 18px, 0) scale(0.95);
+  }
+}
+
+.lp-orb-a {
+  animation: lp-orb-drift-a 20s ease-in-out infinite;
+}
+
+.lp-orb-b {
+  animation: lp-orb-drift-b 24s ease-in-out infinite;
+}
+
+.lp-orb-c {
+  animation: lp-orb-drift-c 18s ease-in-out infinite;
+}
+
+@keyframes atom-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atom-spin-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes atom-pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+}
+
+.atom-orbit-spin-slow {
+  animation: atom-spin-cw 18s linear infinite;
+}
+
+.atom-orbit-spin-fast {
+  animation: atom-spin-cw 6.5s linear infinite;
+}
+
+.atom-orbit-spin-rev-slow {
+  animation: atom-spin-ccw 22s linear infinite;
+}
+
+.atom-orbit-spin-rev-fast {
+  animation: atom-spin-ccw 8s linear infinite;
+}
+
+.atom-orbit-spin-mid {
+  animation: atom-spin-cw 28s linear infinite;
+}
+
+.atom-orbit-spin-mid-fast {
+  animation: atom-spin-cw 10s linear infinite;
+}
+
+.atom-pulse-wave {
+  animation: atom-pulse-ring 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes lp-shimmer-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.lp-shimmer-bar {
+  animation: lp-shimmer-bar 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes lp-ide-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lp-ide-reveal {
+  animation: lp-ide-reveal 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Composer focus glow border (restrained, high-craft) */
+.composer-launchpad-shell {
+  position: relative;
+}
+
+.composer-launchpad-shell::before {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 17.5px;
+  background: linear-gradient(
+    125deg,
+    rgba(59, 130, 246, 0.72),
+    rgba(14, 165, 233, 0.62),
+    rgba(16, 185, 129, 0.56),
+    rgba(129, 140, 248, 0.68)
+  );
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.composer-launchpad-shell::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 20px;
+  background: linear-gradient(
+    125deg,
+    rgba(59, 130, 246, 0.28),
+    rgba(14, 165, 233, 0.22),
+    rgba(16, 185, 129, 0.2)
+  );
+  filter: blur(12px);
+  opacity: 0;
+  transition: opacity 260ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.composer-launchpad-shell[data-focused="true"]::before,
+.composer-launchpad-shell[data-focused="true"]::after {
+  opacity: 1;
+}
+
+.launchpad-hero-gradient {
+  background: linear-gradient(
+    100deg,
+    var(--lp-hero-grad-from) 0%,
+    var(--lp-hero-grad-via) 52%,
+    var(--lp-hero-grad-to) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-orb-a,
+  .lp-orb-b,
+  .lp-orb-c,
+  .atom-orbit-spin-slow,
+  .atom-orbit-spin-fast,
+  .atom-orbit-spin-rev-slow,
+  .atom-orbit-spin-rev-fast,
+  .atom-orbit-spin-mid,
+  .atom-orbit-spin-mid-fast,
+  .atom-pulse-wave,
+  .lp-shimmer-bar,
+  .lp-ide-reveal {
+    animation: none !important;
+  }
 }

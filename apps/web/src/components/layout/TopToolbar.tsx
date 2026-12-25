@@ -26,6 +26,8 @@ export interface ProjectListItem {
   isExample: boolean;
   recordCount: number;
   messageCount: number;
+  createdAt?: string;
+  updatedAt?: string;
   deployment: {
     slug: string;
     versionNumber: number;
@@ -42,6 +44,7 @@ export interface VersionSummary {
 }
 
 interface TopToolbarProps {
+  mode?: 'launchpad' | 'workspace';
   projects: ProjectListItem[];
   currentProject: {
     id: string;
@@ -52,6 +55,7 @@ interface TopToolbarProps {
   } | null;
   versions: VersionSummary[];
   totalDbRecords: number;
+  onGoHome: () => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: () => void;
   onRenameProject: (projectId: string, name: string) => Promise<void>;
@@ -82,10 +86,12 @@ function AtomsBrandLogo() {
 }
 
 export function TopToolbar({
+  mode = 'workspace',
   projects,
   currentProject,
   versions,
   totalDbRecords,
+  onGoHome,
   onSelectProject,
   onCreateProject,
   onRenameProject,
@@ -95,6 +101,7 @@ export function TopToolbar({
   onOpenPublish,
 }: TopToolbarProps) {
   const { activeTab, setActiveTab, theme, toggleTheme, previewingVersion } = useWorkspaceStore();
+  const isLaunchpad = mode === 'launchpad';
 
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
@@ -148,18 +155,28 @@ export function TopToolbar({
     currentProject &&
     currentProject.deployment &&
     currentProject.currentVersion > currentProject.deployment.versionNumber;
+  const featuredExample =
+    exampleProjects.find((p) => p.id === 'example-coffee-booking') ?? exampleProjects[0] ?? null;
 
   return (
     <header
-      className="h-12 shrink-0 border-b px-3 flex items-center justify-between gap-3 select-none z-30"
+      data-testid="top-toolbar"
+      data-mode={mode}
+      className="h-12 shrink-0 border-b px-3.5 flex items-center justify-between gap-3 select-none z-30 backdrop-blur-md"
       style={{
-        backgroundColor: 'var(--bg-surface)',
+        backgroundColor: isLaunchpad ? 'var(--lp-surface-glass)' : 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
       }}
     >
-      {/* Left: Brand Logo + Project Switcher */}
+      {/* Left: Brand Logo (Returns to Launchpad) + Project Switcher */}
       <div className="flex items-center gap-2.5 min-w-0">
-        <div className="flex items-center gap-2 pr-1">
+        <button
+          type="button"
+          onClick={onGoHome}
+          data-testid="brand-home-btn"
+          title="返回 Atoms 启动台"
+          className="flex items-center gap-2 pr-1 rounded-lg py-1 transition-opacity hover:opacity-85 cursor-pointer"
+        >
           <AtomsBrandLogo />
           <span
             className="text-[13px] font-semibold tracking-tight hidden sm:inline"
@@ -167,7 +184,7 @@ export function TopToolbar({
           >
             Atoms
           </span>
-        </div>
+        </button>
 
         <span style={{ color: 'var(--border-strong)' }} className="text-sm font-light">
           /
@@ -185,7 +202,9 @@ export function TopToolbar({
               color: 'var(--text-primary)',
             }}
           >
-            <span className="truncate">{currentProject?.name || '加载中...'}</span>
+            <span className="truncate">
+              {currentProject?.name || (isLaunchpad ? '启动台 · 全部项目' : '加载中...')}
+            </span>
             {currentProject?.isExample && (
               <span
                 className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
@@ -215,14 +234,14 @@ export function TopToolbar({
                   onCreateProject();
                 }}
                 data-testid="create-project-btn"
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer hover:opacity-90"
                 style={{
                   color: 'var(--text-primary)',
                   backgroundColor: 'var(--bg-subtle)',
                 }}
               >
-                <FolderPlus className="w-4 h-4" />
-                <span>新建空白应用项目</span>
+                <FolderPlus className="w-4 h-4" style={{ color: 'var(--focus-ring)' }} />
+                <span>新建应用项目</span>
               </button>
 
               {myProjects.length > 0 && (
@@ -386,199 +405,224 @@ export function TopToolbar({
         </div>
       </div>
 
-      {/* Center: Segmented View Control (Preview / Code / Database) */}
-      <nav
-        aria-label="Workspace view"
-        className="flex items-center p-0.5 rounded-lg border"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-subtle)',
-        }}
-      >
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              data-testid={`tab-${tab.key}`}
-              onClick={() => setActiveTab(tab.key)}
-              className="h-7 px-3 rounded-[6px] flex items-center gap-1.5 text-[12px] font-medium transition-all cursor-pointer"
-              style={{
-                backgroundColor: isActive ? 'var(--bg-surface)' : 'transparent',
-                color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-                boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
-              }}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-              {typeof tab.badge === 'number' && tab.badge > 0 && (
-                <span
-                  className="ml-0.5 rounded-full px-1.5 py-px text-[10px] font-mono tabular-nums"
-                  style={{
-                    backgroundColor: isActive ? 'var(--bg-subtle)' : 'var(--bg-surface)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
+      {/* Center: Segmented View Control (Workspace IDE mode only) */}
+      {!isLaunchpad && (
+        <nav
+          aria-label="Workspace view"
+          className="flex items-center p-0.5 rounded-lg border"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                data-testid={`tab-${tab.key}`}
+                onClick={() => setActiveTab(tab.key)}
+                className="h-7 px-3 rounded-[6px] flex items-center gap-1.5 text-[12px] font-medium transition-all cursor-pointer"
+                style={{
+                  backgroundColor: isActive ? 'var(--bg-surface)' : 'transparent',
+                  color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
+                }}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+                {typeof tab.badge === 'number' && tab.badge > 0 && (
+                  <span
+                    className="ml-0.5 rounded-full px-1.5 py-px text-[10px] font-mono tabular-nums"
+                    style={{
+                      backgroundColor: isActive ? 'var(--bg-subtle)' : 'var(--bg-surface)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
-      {/* Right: Version Dropdown + Theme Toggle + Publish Button */}
+      {/* Right Controls */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* History Version Dropdown */}
-        <div ref={versionMenuRef} className="relative">
+        {/* Launchpad Mode Quick Example Action */}
+        {isLaunchpad && featuredExample && (
           <button
-            onClick={() => setVersionMenuOpen((v) => !v)}
-            data-testid="version-dropdown"
-            className="h-8 px-2.5 rounded-lg border flex items-center gap-1.5 text-[12px] font-mono tabular-nums transition-colors cursor-pointer"
+            type="button"
+            data-testid="launchpad-open-example-btn"
+            onClick={() => onSelectProject(featuredExample.id)}
+            className="h-8 px-3 rounded-lg border inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor:
-                previewingVersion !== null ? 'var(--status-warning-bg)' : 'var(--bg-surface)',
-              borderColor:
-                previewingVersion !== null
-                  ? 'var(--status-warning-border)'
-                  : 'var(--border-subtle)',
-              color: previewingVersion !== null ? 'var(--status-warning)' : 'var(--text-secondary)',
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
             }}
           >
-            <History className="w-3.5 h-3.5" />
-            <span>v{previewingVersion ?? currentProject?.currentVersion ?? 1}</span>
-            <ChevronDown className="w-3 h-3" />
+            <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--focus-ring)' }} />
+            <span>打开示例</span>
           </button>
+        )}
 
-          {versionMenuOpen && (
-            <div
-              className="absolute right-0 mt-1.5 w-80 rounded-xl border p-1.5 z-50"
+        {/* History Version Dropdown (Workspace IDE mode only) */}
+        {!isLaunchpad && (
+          <div ref={versionMenuRef} className="relative">
+            <button
+              onClick={() => setVersionMenuOpen((v) => !v)}
+              data-testid="version-dropdown"
+              className="h-8 px-2.5 rounded-lg border flex items-center gap-1.5 text-[12px] font-mono tabular-nums transition-colors cursor-pointer"
               style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                boxShadow: 'var(--shadow-md)',
+                backgroundColor:
+                  previewingVersion !== null ? 'var(--status-warning-bg)' : 'var(--bg-surface)',
+                borderColor:
+                  previewingVersion !== null
+                    ? 'var(--status-warning-border)'
+                    : 'var(--border-subtle)',
+                color:
+                  previewingVersion !== null ? 'var(--status-warning)' : 'var(--text-secondary)',
               }}
             >
+              <History className="w-3.5 h-3.5" />
+              <span>v{previewingVersion ?? currentProject?.currentVersion ?? 1}</span>
+              <ChevronDown className="w-3 h-3" />
+            </button>
+
+            {versionMenuOpen && (
               <div
-                className="px-2.5 py-1.5 flex items-center justify-between border-b mb-1"
-                style={{ borderColor: 'var(--border-subtle)' }}
+                className="absolute right-0 mt-1.5 w-80 rounded-xl border p-1.5 z-50"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  boxShadow: 'var(--shadow-md)',
+                }}
               >
-                <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  版本历史快照
-                </span>
-                <span className="text-[11px] font-mono" style={{ color: 'var(--text-muted)' }}>
-                  共 {versions.length} 个版本
-                </span>
-              </div>
+                <div
+                  className="px-2.5 py-1.5 flex items-center justify-between border-b mb-1"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    版本历史快照
+                  </span>
+                  <span className="text-[11px] font-mono" style={{ color: 'var(--text-muted)' }}>
+                    共 {versions.length} 个版本
+                  </span>
+                </div>
 
-              <div className="max-h-72 overflow-y-auto space-y-1">
-                {versions.map((v) => {
-                  const isLatest = v.versionNumber === currentProject?.currentVersion;
-                  const isPreviewing = previewingVersion === v.versionNumber;
-                  return (
-                    <div
-                      key={v.id}
-                      className="rounded-lg p-2 border transition-colors"
-                      style={{
-                        backgroundColor: isPreviewing
-                          ? 'var(--status-warning-bg)'
-                          : isLatest && previewingVersion === null
-                            ? 'var(--bg-subtle)'
+                <div className="max-h-72 overflow-y-auto space-y-1">
+                  {versions.map((v) => {
+                    const isLatest = v.versionNumber === currentProject?.currentVersion;
+                    const isPreviewing = previewingVersion === v.versionNumber;
+                    return (
+                      <div
+                        key={v.id}
+                        className="rounded-lg p-2 border transition-colors"
+                        style={{
+                          backgroundColor: isPreviewing
+                            ? 'var(--status-warning-bg)'
+                            : isLatest && previewingVersion === null
+                              ? 'var(--bg-subtle)'
+                              : 'transparent',
+                          borderColor: isPreviewing
+                            ? 'var(--status-warning-border)'
                             : 'transparent',
-                        borderColor: isPreviewing ? 'var(--status-warning-border)' : 'transparent',
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded tabular-nums"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--text-primary)',
-                              border: '1px solid var(--border-subtle)',
-                            }}
-                          >
-                            v{v.versionNumber}
-                          </span>
-                          <span
-                            className="text-xs font-medium truncate"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {v.title}
-                          </span>
-                        </div>
-                        {isLatest && (
-                          <span
-                            className="text-[10px] font-medium shrink-0"
-                            style={{ color: 'var(--status-success)' }}
-                          >
-                            最新
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-1.5 flex items-center justify-between">
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {v.changedFiles.length} 个文件
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {isLatest ? (
-                            previewingVersion !== null && (
-                              <button
-                                onClick={() => {
-                                  onPreviewVersion(null);
-                                  setVersionMenuOpen(false);
-                                }}
-                                className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--accent-bg)',
-                                  color: 'var(--accent-fg)',
-                                }}
-                              >
-                                返回最新
-                              </button>
-                            )
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => {
-                                  onPreviewVersion(v.versionNumber);
-                                  setVersionMenuOpen(false);
-                                }}
-                                className="px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer"
-                                style={{
-                                  borderColor: 'var(--border-subtle)',
-                                  color: 'var(--text-secondary)',
-                                }}
-                              >
-                                预览
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setVersionMenuOpen(false);
-                                  void onRollbackVersion(v.versionNumber);
-                                }}
-                                className="px-2 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--accent-bg)',
-                                  color: 'var(--accent-fg)',
-                                }}
-                              >
-                                <RotateCcw className="w-2.5 h-2.5" />
-                                回滚
-                              </button>
-                            </>
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded tabular-nums"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                            >
+                              v{v.versionNumber}
+                            </span>
+                            <span
+                              className="text-xs font-medium truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {v.title}
+                            </span>
+                          </div>
+                          {isLatest && (
+                            <span
+                              className="text-[10px] font-medium shrink-0"
+                              style={{ color: 'var(--status-success)' }}
+                            >
+                              最新
+                            </span>
                           )}
                         </div>
+
+                        <div className="mt-1.5 flex items-center justify-between">
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {v.changedFiles.length} 个文件
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {isLatest ? (
+                              previewingVersion !== null && (
+                                <button
+                                  onClick={() => {
+                                    onPreviewVersion(null);
+                                    setVersionMenuOpen(false);
+                                  }}
+                                  className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer"
+                                  style={{
+                                    backgroundColor: 'var(--accent-bg)',
+                                    color: 'var(--accent-fg)',
+                                  }}
+                                >
+                                  返回最新
+                                </button>
+                              )
+                            ) : (
+                              <>
+                                <button
+                                  onClick={() => {
+                                    onPreviewVersion(v.versionNumber);
+                                    setVersionMenuOpen(false);
+                                  }}
+                                  className="px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer"
+                                  style={{
+                                    borderColor: 'var(--border-subtle)',
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                >
+                                  预览
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setVersionMenuOpen(false);
+                                    void onRollbackVersion(v.versionNumber);
+                                  }}
+                                  className="px-2 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                  style={{
+                                    backgroundColor: 'var(--accent-bg)',
+                                    color: 'var(--accent-fg)',
+                                  }}
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  回滚
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* Theme Switch */}
         <button
@@ -595,33 +639,35 @@ export function TopToolbar({
           {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
         </button>
 
-        {/* Publish Button */}
-        <button
-          onClick={onOpenPublish}
-          data-testid="publish-btn"
-          className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-[12px] font-medium transition-opacity hover:opacity-90 cursor-pointer"
-          style={{
-            backgroundColor: 'var(--accent-bg)',
-            color: 'var(--accent-fg)',
-          }}
-        >
-          {isPublished ? (
-            <>
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{
-                  backgroundColor: hasUnpublishedChanges ? '#fbbf24' : '#10b981',
-                }}
-              />
-              <span>{hasUnpublishedChanges ? 'Update' : 'Published'}</span>
-            </>
-          ) : (
-            <>
-              <Globe className="w-3.5 h-3.5" />
-              <span>Publish</span>
-            </>
-          )}
-        </button>
+        {/* Publish Button (Workspace IDE mode only) */}
+        {!isLaunchpad && (
+          <button
+            onClick={onOpenPublish}
+            data-testid="publish-btn"
+            className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-[12px] font-medium transition-opacity hover:opacity-90 cursor-pointer"
+            style={{
+              backgroundColor: 'var(--accent-bg)',
+              color: 'var(--accent-fg)',
+            }}
+          >
+            {isPublished ? (
+              <>
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    backgroundColor: hasUnpublishedChanges ? '#fbbf24' : '#10b981',
+                  }}
+                />
+                <span>{hasUnpublishedChanges ? 'Update' : 'Published'}</span>
+              </>
+            ) : (
+              <>
+                <Globe className="w-3.5 h-3.5" />
+                <span>Publish</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
     </header>
   );

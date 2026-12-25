@@ -12,6 +12,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { type ChatMessageItem, ChatPanel } from '../components/chat/ChatPanel';
 import { DatabasePane } from '../components/database/DatabasePane';
 import { CodePane } from '../components/editor/CodePane';
+import { LaunchpadView } from '../components/launchpad/LaunchpadView';
 import {
   type ProjectListItem,
   TopToolbar,
@@ -22,6 +23,7 @@ import { PublishModal } from '../components/publish/PublishModal';
 import { getOwnerToken } from '../lib/owner-token';
 import { streamChat } from '../lib/sse';
 import { trpc } from '../lib/trpc';
+import { uploadImageFile } from '../lib/uploads';
 import { useWorkspaceStore } from '../stores/workspace';
 
 interface LoadedProject {
@@ -59,6 +61,7 @@ export function WorkspacePage() {
     selectedElement,
     setSelectedElement,
     clearPreviewErrors,
+    streaming,
     startStreaming,
     setStreamingRunMeta,
     setStreamingStage,
@@ -78,6 +81,8 @@ export function WorkspacePage() {
   const [currentProject, setCurrentProject] = useState<LoadedProject | null>(null);
   const [totalDbRecords, setTotalDbRecords] = useState(0);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [launchingProject, setLaunchingProject] = useState(false);
+  const [forceIdeView, setForceIdeView] = useState(false);
   const [savingCode, setSavingCode] = useState(false);
   const [compactingContext, setCompactingContext] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -155,39 +160,48 @@ export function WorkspacePage() {
     };
   }, [setSystemConfig]);
 
-  // Bootstrap initial workspace (runs once per route change without unmounting active workspace)
+  // Bootstrap route state: `/` enters Launchpad (no lazy DB row created), `/project/:id` loads workspace
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      if (routeProjectId && loadedProjectIdRef.current === routeProjectId) {
+      // Home Launchpad route `/`
+      if (!routeProjectId) {
+        loadedProjectIdRef.current = null;
+        setCurrentProject(null);
+        setForceIdeView(false);
+        setTotalDbRecords(0);
+        try {
+          await refreshProjectList();
+        } finally {
+          if (!cancelled) setInitialLoading(false);
+        }
+        return;
+      }
+
+      // Already loaded this exact project (e.g. right after lazy-create navigation)
+      if (loadedProjectIdRef.current === routeProjectId) {
         setInitialLoading(false);
         return;
       }
-      if (!loadedProjectIdRef.current) {
-        setInitialLoading(true);
-      }
+
+      setInitialLoading(true);
+      setForceIdeView(false);
       try {
         const list = await refreshProjectList();
         if (cancelled) return;
-        const targetId =
-          routeProjectId && list.some((p) => p.id === routeProjectId)
-            ? routeProjectId
-            : list.find((p) => p.id === 'example-coffee-booking')?.id || list[0]?.id;
-
-        if (targetId) {
-          if (loadedProjectIdRef.current !== targetId) {
-            await loadProject(targetId);
-          }
-          if (!cancelled && routeProjectId !== targetId) {
-            navigate(`/project/${targetId}`, { replace: true });
-          }
-        } else {
-          const created = await trpc.project.create.mutate({ ownerToken, name: '我的第一个应用' });
-          await refreshProjectList();
-          await loadProject(created.id);
-          if (!cancelled) {
-            navigate(`/project/${created.id}`, { replace: true });
-          }
+        const exists = list.some((p) => p.id === routeProjectId);
+        if (!exists) {
+          loadedProjectIdRef.current = null;
+          setCurrentProject(null);
+          navigate('/', { replace: true });
+          return;
+        }
+        await loadProject(routeProjectId);
+      } catch {
+        if (!cancelled) {
+          loadedProjectIdRef.current = null;
+          setCurrentProject(null);
+          navigate('/', { replace: true });
         }
       } finally {
         if (!cancelled) setInitialLoading(false);
@@ -197,7 +211,7 @@ export function WorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [routeProjectId, navigate, ownerToken, refreshProjectList, loadProject]);
+  }, [routeProjectId, navigate, refreshProjectList, loadProject]);
 
   // Split Pane Drag Handlers
   useEffect(() => {
@@ -221,26 +235,32 @@ export function WorkspacePage() {
     };
   }, [isDragging]);
 
-  async function handleSelectProject(projectId: string) {
-    if (projectId === currentProject?.id) return;
+  function handleGoHome() {
     abortRef.current?.abort();
     resetStreaming();
     setSelectedElement(null);
+    setForceIdeView(false);
+    loadedProjectIdRef.current = null;
+    setCurrentProject(null);
+    navigate('/');
+  }
+
+  async function handleSelectProject(projectId: string) {
+    if (projectId === currentProject?.id) {
+      setForceIdeView(true);
+      return;
+    }
+    abortRef.current?.abort();
+    resetStreaming();
+    setSelectedElement(null);
+    setForceIdeView(false);
     navigate(`/project/${projectId}`);
     await loadProject(projectId);
   }
 
-  async function handleCreateProject() {
-    abortRef.current?.abort();
-    resetStreaming();
-    const created = await trpc.project.create.mutate({
-      ownerToken,
-      name: `未命名应用 ${projects.filter((p) => !p.isExample).length + 1}`,
-    });
-    await refreshProjectList();
-    navigate(`/project/${created.id}`);
-    await loadProject(created.id);
-    showToast('已创建新项目工作区');
+  function handleCreateProject() {
+    // Lazy creation: return to centered Launchpad without polluting DB with blank rows
+    handleGoHome();
   }
 
   async function handleRenameProject(projectId: string, name: string) {
@@ -255,13 +275,12 @@ export function WorkspacePage() {
   async function handleDeleteProject(projectId: string) {
     if (!window.confirm('确定删除该项目及其所有版本和数据吗？')) return;
     await trpc.project.delete.mutate({ projectId, ownerToken });
-    const list = await refreshProjectList();
+    await refreshProjectList();
     if (currentProject?.id === projectId) {
-      const fallback = list[0]?.id;
-      if (fallback) {
-        navigate(`/project/${fallback}`, { replace: true });
-        await loadProject(fallback);
-      }
+      loadedProjectIdRef.current = null;
+      setCurrentProject(null);
+      setForceIdeView(false);
+      navigate('/', { replace: true });
     }
     showToast('项目已删除');
   }
@@ -502,6 +521,51 @@ export function WorkspacePage() {
     void executeChat(req);
   }
 
+  async function handleLaunchFromLaunchpad(prompt: string, stagedFiles: File[]) {
+    if (launchingProject) return;
+    setLaunchingProject(true);
+    try {
+      let targetProjectId = currentProject?.id ?? null;
+
+      if (!targetProjectId) {
+        const created = await trpc.project.create.mutate({
+          ownerToken,
+          name: '未命名应用',
+        });
+        targetProjectId = created.id;
+        await loadProject(targetProjectId);
+        void refreshProjectList();
+        navigate(`/project/${targetProjectId}`);
+      }
+
+      // Upload any locally staged images now that targetProjectId exists
+      let uploadedAttachments: ChatAttachment[] | undefined;
+      if (stagedFiles.length > 0) {
+        const uploaded: ChatAttachment[] = [];
+        for (const file of stagedFiles) {
+          const att = await uploadImageFile(targetProjectId, file);
+          uploaded.push(att);
+        }
+        uploadedAttachments = uploaded;
+      }
+
+      const req: ChatRequest = {
+        projectId: targetProjectId,
+        ownerToken,
+        message: prompt,
+        mode: 'auto',
+        reasoningEffort,
+        attachments: uploadedAttachments,
+      };
+      setForceIdeView(false);
+      void executeChat(req);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '启动构建失败，请重试');
+    } finally {
+      setLaunchingProject(false);
+    }
+  }
+
   function handleResolveError(err: PreviewErrorInfo) {
     if (!currentProject) return;
     const req: ChatRequest = {
@@ -546,7 +610,7 @@ export function WorkspacePage() {
     }
   }
 
-  if (initialLoading || !currentProject) {
+  if (initialLoading) {
     return (
       <div
         className="h-screen flex flex-col items-center justify-center gap-3"
@@ -558,18 +622,34 @@ export function WorkspacePage() {
     );
   }
 
+  const isEmptyUserProject =
+    currentProject !== null &&
+    !currentProject.isExample &&
+    currentProject.messages.length === 0 &&
+    !streaming.active;
+
+  const isLaunchpadMode = !currentProject || (isEmptyUserProject && !forceIdeView);
+
+  const isInitialTemplate =
+    currentProject !== null &&
+    !currentProject.isExample &&
+    currentProject.currentVersion <= 1 &&
+    (files['src/App.tsx'] ?? '').includes('工作区已就绪');
+
   return (
     <div
       className="h-screen flex flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
       <TopToolbar
+        mode={isLaunchpadMode ? 'launchpad' : 'workspace'}
         projects={projects}
         currentProject={currentProject}
-        versions={currentProject.versions}
+        versions={currentProject?.versions ?? []}
         totalDbRecords={totalDbRecords}
+        onGoHome={handleGoHome}
         onSelectProject={(id) => void handleSelectProject(id)}
-        onCreateProject={() => void handleCreateProject()}
+        onCreateProject={handleCreateProject}
         onRenameProject={handleRenameProject}
         onDeleteProject={handleDeleteProject}
         onPreviewVersion={(v) => void handlePreviewVersion(v)}
@@ -577,100 +657,124 @@ export function WorkspacePage() {
         onOpenPublish={() => setPublishOpen(true)}
       />
 
-      {/* Resizable Split Workspace */}
-      <div
-        ref={containerRef}
-        className="flex-1 flex min-h-0 overflow-hidden relative"
-        style={{ userSelect: isDragging ? 'none' : 'auto' }}
-      >
-        {/* Left Pane: Agent Collaboration Chat */}
+      {isLaunchpadMode ? (
+        <LaunchpadView
+          projects={projects}
+          emptyProject={
+            currentProject
+              ? {
+                  id: currentProject.id,
+                  name: currentProject.name,
+                  contextUsage: currentProject.contextUsage,
+                }
+              : null
+          }
+          isLaunching={launchingProject}
+          onLaunchBuild={handleLaunchFromLaunchpad}
+          onSelectProject={(id) => void handleSelectProject(id)}
+          onDeleteProject={handleDeleteProject}
+          onEnterIde={currentProject ? () => setForceIdeView(true) : undefined}
+        />
+      ) : (
+        /* Resizable Split Workspace IDE */
         <div
-          data-testid="left-pane"
-          style={{ width: `${leftRatio}%`, maxWidth: `${leftRatio}%` }}
-          className="h-full min-w-[300px] shrink-0 overflow-hidden"
+          ref={containerRef}
+          data-testid="ide-workspace"
+          className="lp-ide-reveal flex-1 flex min-h-0 overflow-hidden relative"
+          style={{ userSelect: isDragging ? 'none' : 'auto' }}
         >
-          <ChatPanel
-            projectId={currentProject.id}
-            isExample={currentProject.isExample}
-            messages={currentProject.messages}
-            versions={currentProject.versions}
-            currentVersion={currentProject.currentVersion}
-            contextUsage={currentProject.contextUsage}
-            isCompacting={compactingContext}
-            onCompactContext={() => void handleCompactContext()}
-            onSendMessage={handleSendMessage}
-            onStopStreaming={handleStopStreaming}
-            onRetryLast={handleRetryLast}
-            onPreviewVersion={(v) => void handlePreviewVersion(v)}
-            onRollbackVersion={(v) => void handleRollbackVersion(v)}
-          />
-        </div>
-
-        {/* Smooth Draggable Divider */}
-        <div
-          onMouseDown={() => setIsDragging(true)}
-          onDoubleClick={() => setLeftRatio(38)}
-          title="拖动调整分屏比例（双击恢复 38/62）"
-          className="w-1.5 shrink-0 cursor-col-resize relative group flex items-center justify-center"
-          style={{ backgroundColor: 'var(--border-subtle)' }}
-        >
-          <div className="absolute inset-y-0 -left-1 -right-1 z-10" />
+          {/* Left Pane: Agent Collaboration Chat */}
           <div
-            className="w-0.5 h-full transition-colors"
-            style={{
-              backgroundColor: isDragging ? 'var(--focus-ring)' : 'transparent',
-            }}
-          />
-          <div
-            className="w-1 h-8 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-            style={{ backgroundColor: 'var(--focus-ring)' }}
-          />
-        </div>
-
-        {/* Right Pane: Preview / Code / Database */}
-        <div className="flex-1 h-full min-w-0 overflow-hidden relative">
-          {isDragging && <div className="absolute inset-0 z-30" />}
-
-          <div className={activeTab === 'preview' ? 'h-full' : 'hidden'}>
-            <PreviewPane
+            data-testid="left-pane"
+            style={{ width: `${leftRatio}%`, maxWidth: `${leftRatio}%` }}
+            className="h-full min-w-[300px] shrink-0 overflow-hidden"
+          >
+            <ChatPanel
               projectId={currentProject.id}
-              files={files}
-              deploymentSlug={currentProject.deployment?.slug ?? null}
-              onResolveError={handleResolveError}
-              onExitVersionPreview={() => void handlePreviewVersion(null)}
+              isExample={currentProject.isExample}
+              messages={currentProject.messages}
+              versions={currentProject.versions}
+              currentVersion={currentProject.currentVersion}
+              contextUsage={currentProject.contextUsage}
+              isCompacting={compactingContext}
+              onCompactContext={() => void handleCompactContext()}
+              onSendMessage={handleSendMessage}
+              onStopStreaming={handleStopStreaming}
+              onRetryLast={handleRetryLast}
+              onPreviewVersion={(v) => void handlePreviewVersion(v)}
               onRollbackVersion={(v) => void handleRollbackVersion(v)}
-              onDbMutated={() => void refreshDbCount(currentProject.id)}
             />
           </div>
 
-          {activeTab === 'code' && (
-            <CodePane
-              files={files}
-              saving={savingCode}
-              onChangeFile={(p, c) => upsertFile(p, c, true)}
-              onSaveVersion={handleSaveManualCode}
+          {/* Smooth Draggable Divider */}
+          <div
+            onMouseDown={() => setIsDragging(true)}
+            onDoubleClick={() => setLeftRatio(38)}
+            title="拖动调整分屏比例（双击恢复 38/62）"
+            className="w-1.5 shrink-0 cursor-col-resize relative group flex items-center justify-center"
+            style={{ backgroundColor: 'var(--border-subtle)' }}
+          >
+            <div className="absolute inset-y-0 -left-1 -right-1 z-10" />
+            <div
+              className="w-0.5 h-full transition-colors"
+              style={{
+                backgroundColor: isDragging ? 'var(--focus-ring)' : 'transparent',
+              }}
             />
-          )}
+            <div
+              className="w-1 h-8 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+              style={{ backgroundColor: 'var(--focus-ring)' }}
+            />
+          </div>
 
-          {activeTab === 'database' && (
-            <DatabasePane
-              projectId={currentProject.id}
-              onRecordsChanged={() => void refreshDbCount(currentProject.id)}
-            />
-          )}
+          {/* Right Pane: Preview / Code / Database */}
+          <div className="flex-1 h-full min-w-0 overflow-hidden relative">
+            {isDragging && <div className="absolute inset-0 z-30" />}
+
+            <div className={activeTab === 'preview' ? 'h-full' : 'hidden'}>
+              <PreviewPane
+                projectId={currentProject.id}
+                files={files}
+                deploymentSlug={currentProject.deployment?.slug ?? null}
+                isInitialTemplate={isInitialTemplate}
+                onResolveError={handleResolveError}
+                onExitVersionPreview={() => void handlePreviewVersion(null)}
+                onRollbackVersion={(v) => void handleRollbackVersion(v)}
+                onDbMutated={() => void refreshDbCount(currentProject.id)}
+              />
+            </div>
+
+            {activeTab === 'code' && (
+              <CodePane
+                files={files}
+                saving={savingCode}
+                onChangeFile={(p, c) => upsertFile(p, c, true)}
+                onSaveVersion={handleSaveManualCode}
+              />
+            )}
+
+            {activeTab === 'database' && (
+              <DatabasePane
+                projectId={currentProject.id}
+                onRecordsChanged={() => void refreshDbCount(currentProject.id)}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Publish Modal */}
-      <PublishModal
-        open={publishOpen}
-        projectName={currentProject.name}
-        currentVersion={currentProject.currentVersion}
-        deployment={currentProject.deployment}
-        publishing={publishing}
-        onClose={() => setPublishOpen(false)}
-        onPublish={handlePublish}
-      />
+      {currentProject && (
+        <PublishModal
+          open={publishOpen}
+          projectName={currentProject.name}
+          currentVersion={currentProject.currentVersion}
+          deployment={currentProject.deployment}
+          publishing={publishing}
+          onClose={() => setPublishOpen(false)}
+          onPublish={handlePublish}
+        />
+      )}
 
       {/* Restrained Floating Toast */}
       {toast && (
