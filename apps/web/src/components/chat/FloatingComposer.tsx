@@ -558,10 +558,25 @@ export function FloatingComposer({
               onBlur={() => setIsFocused(false)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                if (e.key !== 'Enter') return;
+                // Ignore Enter during IME composition (e.g. Chinese pinyin selection)
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.metaKey || e.ctrlKey) {
                   e.preventDefault();
-                  if (canSubmit) onSubmit();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart ?? input.length;
+                  const end = el.selectionEnd ?? input.length;
+                  const nextValue = `${input.slice(0, start)}\n${input.slice(end)}`;
+                  onChangeInput(nextValue);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = start + 1;
+                    el.selectionEnd = start + 1;
+                  });
+                  return;
                 }
+                if (e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                if (canSubmit) onSubmit();
               }}
               disabled={isBusy}
               data-testid="chat-input"
@@ -571,8 +586,8 @@ export function FloatingComposer({
                   : attachments.length > 0
                     ? '描述你想如何参考或使用这些图片（留空可直接发送）...'
                     : isLaunchpad
-                      ? '描述你想构建的全栈应用、交互与数据结构，支持粘贴/拖拽参考图，⌘↵ 立即开造...'
-                      : '描述你想构建的应用或修改需求，支持粘贴/拖拽图片，⌘↵ 发送...'
+                      ? '描述你想构建的全栈应用、交互与数据结构，支持粘贴/拖拽参考图，Enter 立即开造，⌘↵ 换行...'
+                      : '描述你想构建的应用或修改需求，Enter 发送，⌘↵ 换行...'
               }
               className={`w-full resize-none bg-transparent px-4 pt-0.5 pb-2 leading-[1.65] focus:outline-none block ${
                 isLaunchpad ? 'text-[14.5px]' : 'text-[13.5px]'
@@ -620,6 +635,7 @@ export function FloatingComposer({
 
                 <span
                   className="text-[11.5px] truncate hidden xl:inline-flex items-center gap-1"
+                  title="Enter 发送 · ⌘↵ / Shift+Enter 换行"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <kbd
@@ -629,7 +645,7 @@ export function FloatingComposer({
                       color: 'var(--text-secondary)',
                     }}
                   >
-                    ⌘↵
+                    ↵
                   </kbd>
                   <span>发送</span>
                 </span>
@@ -1016,7 +1032,7 @@ export function FloatingComposer({
                     onClick={onSubmit}
                     disabled={!canSubmit}
                     data-testid="send-btn"
-                    title={isLaunching ? '正在初始化工作区...' : '发送消息 (⌘↵)'}
+                    title={isLaunching ? '正在初始化工作区...' : '发送消息 (Enter)'}
                     className="w-8 h-8 rounded-full flex items-center justify-center transition-all disabled:opacity-35 hover:opacity-90 cursor-pointer shrink-0"
                     style={{
                       backgroundColor: 'var(--accent-bg)',
