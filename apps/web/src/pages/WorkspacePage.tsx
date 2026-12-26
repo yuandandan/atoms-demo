@@ -468,11 +468,10 @@ export function WorkspacePage() {
           onEvent: handleEvent,
         });
 
-        await refreshProjectList();
+        await Promise.all([loadProject(activeProjectId), refreshProjectList()]);
         if (didFork) {
           navigate(`/project/${activeProjectId}`, { replace: true });
         }
-        await loadProject(activeProjectId);
         resetStreaming();
       } catch (err) {
         if (controller.signal.aborted) {
@@ -557,7 +556,7 @@ export function WorkspacePage() {
         reasoningEffort,
         attachments: uploadedAttachments,
       };
-      setForceIdeView(false);
+      setForceIdeView(true);
       void executeChat(req);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '启动构建失败，请重试');
@@ -622,11 +621,17 @@ export function WorkspacePage() {
     );
   }
 
+  const hasStreamingSession =
+    streaming.active ||
+    Boolean(streaming.lastUserPrompt) ||
+    streaming.steps.length > 0 ||
+    Boolean(streaming.error);
+
   const isEmptyUserProject =
     currentProject !== null &&
     !currentProject.isExample &&
     currentProject.messages.length === 0 &&
-    !streaming.active;
+    !hasStreamingSession;
 
   const isLaunchpadMode = !currentProject || (isEmptyUserProject && !forceIdeView);
 
@@ -634,7 +639,7 @@ export function WorkspacePage() {
     currentProject !== null &&
     !currentProject.isExample &&
     currentProject.currentVersion <= 1 &&
-    (streaming.active || (files['src/App.tsx'] ?? '').includes('工作区已就绪'));
+    (hasStreamingSession || (files['src/App.tsx'] ?? '').includes('工作区已就绪'));
 
   return (
     <div
