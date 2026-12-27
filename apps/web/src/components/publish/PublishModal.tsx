@@ -161,7 +161,14 @@ export function PublishModal({
       };
     }
     if (isContainerDeploy) {
-      if (runtime?.status === 'running') {
+      if (!runtime) {
+        return {
+          dot: '#10b981',
+          label: `已上线 · v${deployment.versionNumber}`,
+          color: 'var(--status-success)',
+        };
+      }
+      if (runtime.status === 'running') {
         const mem = runtime.stats ? ` · ${runtime.stats.memoryMb} MB` : '';
         return {
           dot: '#10b981',

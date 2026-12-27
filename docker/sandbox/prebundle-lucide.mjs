@@ -75,10 +75,11 @@ fs.writeFileSync(outAbs, bundled, 'utf8');
 const bundleSizeKb = (Buffer.byteLength(bundled, 'utf8') / 1024).toFixed(1);
 const pureCount = (bundled.match(/@__PURE__/g) || []).length;
 
-const typesPath =
+const rawTypesPath =
   (typeof pkg.types === 'string' && pkg.types) ||
   (typeof pkg.typings === 'string' && pkg.typings) ||
   './dist/lucide-react.d.ts';
+const typesPath = rawTypesPath.startsWith('./') ? rawTypesPath : `./${rawTypesPath}`;
 
 pkg.module = outRel;
 pkg.sideEffects = false;
