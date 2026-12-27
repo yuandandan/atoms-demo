@@ -35,6 +35,7 @@ interface ManagedContainerRecord {
   key: string;
   kind: SandboxKind;
   projectId: string;
+  ownerToken?: string;
   slug?: string;
   containerId?: string;
   containerName: string;
@@ -48,6 +49,8 @@ interface ManagedContainerRecord {
   hostPort?: number;
   error?: string;
 }
+
+const OWNER_TOKEN_LABEL = 'atoms.owner_token';
 
 const MANAGED_LABELS = {
   'atoms.managed': 'true',
@@ -131,7 +134,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       logInfo('docker_sandbox_initialized', {
         network: sandboxConfig.dockerNetwork,
         baseImage: sandboxConfig.baseImage,
-        maxRunning: sandboxConfig.maxRunning,
+        maxRunningPerUser: sandboxConfig.maxRunningPerUser,
+        globalMaxRunning: sandboxConfig.globalMaxRunning,
         memoryMb: sandboxConfig.memoryMb,
         cpus: sandboxConfig.cpus,
         pidsLimit: sandboxConfig.pidsLimit,
@@ -189,11 +193,16 @@ export class DockerSandboxProvider implements SandboxProvider {
       const memoryLimitMb = kind === 'prod' ? sandboxConfig.prodMemoryMb : sandboxConfig.memoryMb;
       const createdAt = Date.parse(inspect.Created) || item.Created * 1000 || now;
       const existing = this.records.get(key);
+      const labelOwnerToken =
+        item.Labels?.[OWNER_TOKEN_LABEL] ??
+        inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ??
+        existing?.ownerToken;
 
       this.records.set(key, {
         key,
         kind,
         projectId,
+        ownerToken: labelOwnerToken,
         slug,
         containerId: inspect.Id,
         containerName,
@@ -209,6 +218,30 @@ export class DockerSandboxProvider implements SandboxProvider {
           ? '容器因内存超限被 OOM 终止'
           : inspect.State.Error || undefined,
       });
+    }
+
+    // Backfill ownerToken from Prisma for any pre-existing containers created before owner_token label rollout
+    const missingOwnerProjectIds = Array.from(
+      new Set(
+        Array.from(this.records.values())
+          .filter((r) => !r.ownerToken)
+          .map((r) => r.projectId),
+      ),
+    );
+    if (missingOwnerProjectIds.length > 0) {
+      const owners = await prisma.project
+        .findMany({
+          where: { id: { in: missingOwnerProjectIds } },
+          select: { id: true, ownerToken: true },
+        })
+        .catch(() => []);
+      const ownerMap = new Map(owners.map((p) => [p.id, p.ownerToken]));
+      for (const rec of this.records.values()) {
+        if (!rec.ownerToken) {
+          const resolved = ownerMap.get(rec.projectId);
+          if (resolved) rec.ownerToken = resolved;
+        }
+      }
     }
 
     // Remove records that no longer exist in Docker (unless mid-creation)
@@ -346,12 +379,63 @@ export class DockerSandboxProvider implements SandboxProvider {
     return parseFilesJson(project.filesJson);
   }
 
+  private async resolveProjectOwnerToken(
+    projectId: string,
+    providedOwnerToken?: string,
+  ): Promise<string | undefined> {
+    if (providedOwnerToken?.trim()) {
+      return providedOwnerToken.trim();
+    }
+    const existingRec = this.records.get(devKey(projectId));
+    if (existingRec?.ownerToken) {
+      return existingRec.ownerToken;
+    }
+    const project = await prisma.project
+      .findUnique({
+        where: { id: projectId },
+        select: { ownerToken: true },
+      })
+      .catch(() => null);
+    return project?.ownerToken;
+  }
+
   /**
-   * Enforces global SANDBOX_MAX_RUNNING cap across BOTH dev and prod containers.
-   * Evicts the least-recently-active other container via `docker stop` to release 100% of its memory.
+   * Enforces independent per-user concurrency quota (`SANDBOX_MAX_RUNNING_PER_USER`, default 2):
+   * - If this user already has >= maxRunningPerUser active containers, LRU-evicts ONLY this user's oldest idle container.
+   * - Never evicts User B's container because of User A's quota.
+   * - Also enforces a silent host-level OOM safeguard (`SANDBOX_GLOBAL_MAX_RUNNING`, default 6)
+   *   so total concurrent containers across all users cannot OOM-crash the VPS.
    */
-  private async evictLruIfNeeded(targetKey: string): Promise<void> {
-    const activeOthers = Array.from(this.records.values())
+  private async evictLruIfNeeded(targetKey: string, ownerToken?: string): Promise<void> {
+    // 1. Per-user independent quota eviction
+    if (ownerToken) {
+      const userActiveOthers = Array.from(this.records.values())
+        .filter(
+          (r) =>
+            r.key !== targetKey &&
+            r.ownerToken === ownerToken &&
+            (r.status === 'running' || r.status === 'paused' || r.status === 'creating'),
+        )
+        .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+
+      while (userActiveOthers.length >= sandboxConfig.maxRunningPerUser) {
+        const victim = userActiveOthers.shift()!;
+        logInfo('sandbox_user_quota_lru_evicting', {
+          evictedKey: victim.key,
+          evictedKind: victim.kind,
+          evictedProjectId: victim.projectId,
+          evictedSlug: victim.slug,
+          evictedStatus: victim.status,
+          evictedLastActiveAt: new Date(victim.lastActiveAt).toISOString(),
+          requestedBy: targetKey,
+          maxRunningPerUser: sandboxConfig.maxRunningPerUser,
+        });
+        await this.stopContainerInternal(victim);
+      }
+    }
+
+    // 2. Silent host-level OOM safeguard across all users
+    const globalActiveOthers = Array.from(this.records.values())
       .filter(
         (r) =>
           r.key !== targetKey &&
@@ -359,9 +443,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       )
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
 
-    while (activeOthers.length >= sandboxConfig.maxRunning) {
-      const victim = activeOthers.shift()!;
-      logInfo('sandbox_lru_evicting', {
+    while (globalActiveOthers.length >= sandboxConfig.globalMaxRunning) {
+      const victim = globalActiveOthers.shift()!;
+      logInfo('sandbox_global_oom_safeguard_evicting', {
         evictedKey: victim.key,
         evictedKind: victim.kind,
         evictedProjectId: victim.projectId,
@@ -369,7 +453,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         evictedStatus: victim.status,
         evictedLastActiveAt: new Date(victim.lastActiveAt).toISOString(),
         requestedBy: targetKey,
-        maxRunning: sandboxConfig.maxRunning,
+        globalMaxRunning: sandboxConfig.globalMaxRunning,
       });
       await this.stopContainerInternal(victim);
     }
@@ -453,10 +537,12 @@ export class DockerSandboxProvider implements SandboxProvider {
   private async createAndStartDevContainer(
     projectId: string,
     files: FileMap,
+    ownerToken?: string,
   ): Promise<ManagedContainerRecord> {
     await this.docker.ensureNetwork(sandboxConfig.dockerNetwork);
     await syncWorkspaceToDisk(projectId, files);
 
+    const resolvedOwnerToken = await this.resolveProjectOwnerToken(projectId, ownerToken);
     const key = devKey(projectId);
     const containerName = getSandboxContainerName(projectId);
     const hostWorkspaceDir = getSandboxHostWorkspaceDir(projectId);
@@ -483,6 +569,15 @@ export class DockerSandboxProvider implements SandboxProvider {
       NetworkMode: sandboxConfig.dockerNetwork,
     };
 
+    const labels: Record<string, string> = {
+      ...MANAGED_LABELS,
+      'atoms.kind': 'dev',
+      'atoms.projectId': projectId,
+    };
+    if (resolvedOwnerToken) {
+      labels[OWNER_TOKEN_LABEL] = resolvedOwnerToken;
+    }
+
     const containerConfig: Record<string, unknown> = {
       Image: sandboxConfig.baseImage,
       Hostname: containerName,
@@ -491,11 +586,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         'ATOMS_RUNTIME_MODE=dev',
         'NODE_OPTIONS=--max-old-space-size=256',
       ],
-      Labels: {
-        ...MANAGED_LABELS,
-        'atoms.kind': 'dev',
-        'atoms.projectId': projectId,
-      },
+      Labels: labels,
       ExposedPorts: {
         [`${sandboxConfig.containerPort}/tcp`]: {},
       },
@@ -520,6 +611,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       key,
       kind: 'dev',
       projectId,
+      ownerToken: resolvedOwnerToken,
       containerName,
       containerPort: sandboxConfig.containerPort,
       memoryLimitMb: sandboxConfig.memoryMb,
@@ -569,6 +661,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   private async createAndStartProdContainer(
     slug: string,
     projectId: string,
+    ownerToken?: string,
   ): Promise<ManagedContainerRecord> {
     await this.docker.ensureNetwork(sandboxConfig.dockerNetwork);
 
@@ -576,9 +669,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     try {
       await fs.access(path.join(deployDir, 'dist', 'index.html'));
     } catch {
-      throw new Error(`发布目录不存在或已损坏（slug: ${slug}），请重新点击 Publish 发布。`);
+      throw new Error(`发布目录不存在或已损坏（slug: ${slug}），请在「发布管理」弹窗重新发布。`);
     }
 
+    const resolvedOwnerToken = await this.resolveProjectOwnerToken(projectId, ownerToken);
     const key = prodKey(slug);
     const containerName = getProdContainerName(slug);
     const hostDeployDir = getHostDeploymentDir(slug);
@@ -604,6 +698,16 @@ export class DockerSandboxProvider implements SandboxProvider {
       NetworkMode: sandboxConfig.dockerNetwork,
     };
 
+    const prodLabels: Record<string, string> = {
+      ...MANAGED_LABELS,
+      'atoms.kind': 'prod',
+      'atoms.projectId': projectId,
+      'atoms.slug': slug,
+    };
+    if (resolvedOwnerToken) {
+      prodLabels[OWNER_TOKEN_LABEL] = resolvedOwnerToken;
+    }
+
     const containerConfig: Record<string, unknown> = {
       Image: sandboxConfig.baseImage,
       Hostname: containerName,
@@ -616,12 +720,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         'SERVE_STATIC_DIR=/workspace/dist',
         'NODE_OPTIONS=--max-old-space-size=160',
       ],
-      Labels: {
-        ...MANAGED_LABELS,
-        'atoms.kind': 'prod',
-        'atoms.projectId': projectId,
-        'atoms.slug': slug,
-      },
+      Labels: prodLabels,
       ExposedPorts: {
         [`${sandboxConfig.prodContainerPort}/tcp`]: {},
       },
@@ -646,6 +745,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       key,
       kind: 'prod',
       projectId,
+      ownerToken: resolvedOwnerToken,
       slug,
       containerName,
       containerPort: sandboxConfig.prodContainerPort,
@@ -749,6 +849,7 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'dev',
           projectId,
+          ownerToken: inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
           containerPort: sandboxConfig.containerPort,
@@ -807,6 +908,7 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'prod',
           projectId,
+          ownerToken: inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           slug,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
@@ -838,12 +940,17 @@ export class DockerSandboxProvider implements SandboxProvider {
     return this.toStateInfo(projectId, rec, stats, { kind: 'prod', slug, deploymentStatus });
   }
 
-  async ensureRunning(projectId: string, files?: FileMap): Promise<SandboxStateInfo> {
+  async ensureRunning(
+    projectId: string,
+    files?: FileMap,
+    ownerToken?: string,
+  ): Promise<SandboxStateInfo> {
     assertValidProjectId(projectId);
     if (!(await this.refreshAvailability(false))) {
-      throw new Error('Docker 容器沙箱引擎当前不可用（未检测到 Docker Daemon 或基础镜像）。');
+      throw new Error('云端运行空间引擎当前不可用（未检测到 Docker Daemon 或基础镜像）。');
     }
 
+    const resolvedOwnerToken = await this.resolveProjectOwnerToken(projectId, ownerToken);
     const key = devKey(projectId);
     return this.withLock(key, async () => {
       const containerName = getSandboxContainerName(projectId);
@@ -860,6 +967,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'dev',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
           containerPort: sandboxConfig.containerPort,
@@ -900,7 +1009,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
       // Case 2: Paused -> millisecond unpause
       if (inspect?.State.Paused) {
-        await this.evictLruIfNeeded(key);
+        await this.evictLruIfNeeded(key, resolvedOwnerToken);
         await this.docker.unpauseContainer(inspect.Id);
         if (files) {
           await syncWorkspaceToDisk(projectId, files);
@@ -910,6 +1019,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'dev',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
           containerPort: sandboxConfig.containerPort,
@@ -925,8 +1036,8 @@ export class DockerSandboxProvider implements SandboxProvider {
         return this.toStateInfo(projectId, rec, stats);
       }
 
-      // Enforce global maxRunning LRU eviction BEFORE starting/creating container
-      await this.evictLruIfNeeded(key);
+      // Enforce per-user quota + global OOM safeguard BEFORE starting/creating container
+      await this.evictLruIfNeeded(key, resolvedOwnerToken);
       const resolvedFiles = files ?? (await this.loadProjectFilesFromDb(projectId));
 
       // Case 3: Stopped container exists -> recreate if built with older memory/image limits, else docker start
@@ -942,6 +1053,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'dev',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
           containerPort: sandboxConfig.containerPort,
@@ -984,7 +1097,11 @@ export class DockerSandboxProvider implements SandboxProvider {
 
       // Case 4: Destroyed / non-existent / outdated limits -> create fresh container with latest image & limits
       try {
-        const createdRec = await this.createAndStartDevContainer(projectId, resolvedFiles);
+        const createdRec = await this.createAndStartDevContainer(
+          projectId,
+          resolvedFiles,
+          resolvedOwnerToken,
+        );
         const stats = createdRec.containerId
           ? await this.docker.getContainerStats(createdRec.containerId, sandboxConfig.memoryMb)
           : undefined;
@@ -1001,15 +1118,20 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Scale-to-Zero on-demand wake for published production containers (`atoms-pub-<slug>`).
+   * On-demand wake for published production containers (`atoms-pub-<slug>`).
    */
-  async ensureProdRunning(slug: string, projectId: string): Promise<SandboxStateInfo> {
+  async ensureProdRunning(
+    slug: string,
+    projectId: string,
+    ownerToken?: string,
+  ): Promise<SandboxStateInfo> {
     assertValidSlug(slug);
     assertValidProjectId(projectId);
     if (!(await this.refreshAvailability(false))) {
-      throw new Error('Docker 容器引擎当前不可用，无法唤醒线上发布容器。');
+      throw new Error('云端运行空间引擎当前不可用，无法唤醒线上发布应用。');
     }
 
+    const resolvedOwnerToken = await this.resolveProjectOwnerToken(projectId, ownerToken);
     const key = prodKey(slug);
     return this.withLock(key, async () => {
       const containerName = getProdContainerName(slug);
@@ -1022,6 +1144,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'prod',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           slug,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
@@ -1063,13 +1187,15 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
 
       if (inspect?.State.Paused) {
-        await this.evictLruIfNeeded(key);
+        await this.evictLruIfNeeded(key, resolvedOwnerToken);
         await this.docker.unpauseContainer(inspect.Id);
         const now = Date.now();
         rec = {
           key,
           kind: 'prod',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           slug,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
@@ -1089,8 +1215,8 @@ export class DockerSandboxProvider implements SandboxProvider {
         });
       }
 
-      // Enforce global maxRunning LRU eviction BEFORE waking/creating prod container
-      await this.evictLruIfNeeded(key);
+      // Enforce per-user quota + global OOM safeguard BEFORE waking/creating prod container
+      await this.evictLruIfNeeded(key, resolvedOwnerToken);
 
       if (inspect && !inspect.State.Dead && !inspect.State.OOMKilled) {
         const now = Date.now();
@@ -1098,6 +1224,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           key,
           kind: 'prod',
           projectId,
+          ownerToken:
+            resolvedOwnerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL] ?? rec?.ownerToken,
           slug,
           containerId: inspect.Id,
           containerName: inspect.Name.replace(/^\/+/, ''),
@@ -1150,7 +1278,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
 
       try {
-        const createdRec = await this.createAndStartProdContainer(slug, projectId);
+        const createdRec = await this.createAndStartProdContainer(
+          slug,
+          projectId,
+          resolvedOwnerToken,
+        );
         const stats = createdRec.containerId
           ? await this.docker.getContainerStats(createdRec.containerId, sandboxConfig.prodMemoryMb)
           : undefined;
@@ -1179,17 +1311,20 @@ export class DockerSandboxProvider implements SandboxProvider {
     projectId: string,
     slug: string,
     files: FileMap,
+    ownerToken?: string,
   ): Promise<{ state: SandboxStateInfo; buildMs: number }> {
     assertValidProjectId(projectId);
     assertValidSlug(slug);
     if (!(await this.refreshAvailability(false))) {
-      throw new Error('Docker 容器引擎当前不可用，无法发布独立全栈容器。');
+      throw new Error('云端运行空间引擎当前不可用，无法发布独立全栈应用。');
     }
 
+    const resolvedOwnerToken = await this.resolveProjectOwnerToken(projectId, ownerToken);
+
     // 1. Ensure dev container is up with latest files
-    const devState = await this.ensureRunning(projectId, files);
+    const devState = await this.ensureRunning(projectId, files, resolvedOwnerToken);
     if (!devState.containerId) {
-      throw new Error('开发容器未就绪，无法执行生产构建。');
+      throw new Error('开发运行空间未就绪，无法执行生产构建。');
     }
 
     // 2. Run production Vite build with explicit public base `/app/<slug>/`
@@ -1215,11 +1350,15 @@ export class DockerSandboxProvider implements SandboxProvider {
     // 3. Freeze dist/ + server/ + package.json (preserve existing live data/app.db)
     await freezeDeploymentFiles(projectId, slug);
 
-    // 4. Recreate and boot dedicated production container (respecting LRU pool)
+    // 4. Recreate and boot dedicated production container (respecting per-user quota + global OOM safeguard)
     const key = prodKey(slug);
     const state = await this.withLock(key, async () => {
-      await this.evictLruIfNeeded(key);
-      const createdRec = await this.createAndStartProdContainer(slug, projectId);
+      await this.evictLruIfNeeded(key, resolvedOwnerToken);
+      const createdRec = await this.createAndStartProdContainer(
+        slug,
+        projectId,
+        resolvedOwnerToken,
+      );
       const stats = createdRec.containerId
         ? await this.docker.getContainerStats(createdRec.containerId, sandboxConfig.prodMemoryMb)
         : undefined;
@@ -1253,6 +1392,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         key,
         kind: 'prod',
         projectId: prev?.projectId ?? inspect.Config?.Labels?.['atoms.projectId'] ?? '',
+        ownerToken: prev?.ownerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL],
         slug,
         containerId: inspect.Id,
         containerName: inspect.Name.replace(/^\/+/, ''),
@@ -1300,6 +1440,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         key,
         kind: 'dev',
         projectId,
+        ownerToken: prev?.ownerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL],
         containerId: inspect.Id,
         containerName: inspect.Name.replace(/^\/+/, ''),
         containerPort: sandboxConfig.containerPort,
@@ -1338,6 +1479,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         key,
         kind: 'dev',
         projectId,
+        ownerToken: prev?.ownerToken ?? inspect.Config?.Labels?.[OWNER_TOKEN_LABEL],
         containerId: inspect.Id,
         containerName: inspect.Name.replace(/^\/+/, ''),
         containerPort: sandboxConfig.containerPort,
@@ -1353,9 +1495,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     });
   }
 
-  async restart(projectId: string, files?: FileMap): Promise<SandboxStateInfo> {
+  async restart(
+    projectId: string,
+    files?: FileMap,
+    ownerToken?: string,
+  ): Promise<SandboxStateInfo> {
     await this.stop(projectId);
-    return this.ensureRunning(projectId, files);
+    return this.ensureRunning(projectId, files, ownerToken);
   }
 
   async destroy(projectId: string, removeFiles = false): Promise<SandboxStateInfo> {
@@ -1452,12 +1598,39 @@ export class DockerSandboxProvider implements SandboxProvider {
     return this.docker.getContainerLogs(containerName, tail);
   }
 
-  async getPoolSummary(): Promise<SandboxPoolSummary> {
+  async getPoolSummary(ownerToken: string): Promise<SandboxPoolSummary> {
     const available = await this.isAvailable();
     if (!available) {
       return {
         dockerAvailable: false,
-        maxRunning: sandboxConfig.maxRunning,
+        maxRunning: sandboxConfig.maxRunningPerUser,
+        runningCount: 0,
+        pausedCount: 0,
+        stoppedCount: 0,
+        items: [],
+      };
+    }
+
+    // Strict tenant scoping: query ONLY projects & deployments owned by this ownerToken
+    const ownedProjects = await prisma.project.findMany({
+      where: { ownerToken, isExample: false },
+      select: {
+        id: true,
+        name: true,
+        deployment: {
+          select: { slug: true, status: true },
+        },
+      },
+    });
+    const ownedProjectMap = new Map(ownedProjects.map((p) => [p.id, p]));
+    const ownedSlugSet = new Set(
+      ownedProjects.map((p) => p.deployment?.slug).filter((s): s is string => Boolean(s)),
+    );
+
+    if (ownedProjectMap.size === 0) {
+      return {
+        dockerAvailable: true,
+        maxRunning: sandboxConfig.maxRunningPerUser,
         runningCount: 0,
         pausedCount: 0,
         stoppedCount: 0,
@@ -1467,33 +1640,22 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     await this.reconcileManagedContainers().catch(() => {});
 
-    const allRecords = Array.from(this.records.values()).sort(
-      (a, b) => b.lastActiveAt - a.lastActiveAt,
-    );
-
-    const projectIds = Array.from(new Set(allRecords.map((r) => r.projectId)));
-    const dbProjects =
-      projectIds.length > 0
-        ? await prisma.project.findMany({
-            where: { id: { in: projectIds } },
-            select: {
-              id: true,
-              name: true,
-              deployment: {
-                select: { slug: true, status: true },
-              },
-            },
-          })
-        : [];
-    const projectMap = new Map(dbProjects.map((p) => [p.id, p]));
+    const userRecords = Array.from(this.records.values())
+      .filter((rec) => {
+        if (!ownedProjectMap.has(rec.projectId)) return false;
+        if (rec.ownerToken && rec.ownerToken !== ownerToken) return false;
+        if (rec.kind === 'prod' && (!rec.slug || !ownedSlugSet.has(rec.slug))) return false;
+        return true;
+      })
+      .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
 
     const items: SandboxStateInfo[] = await Promise.all(
-      allRecords.map(async (rec) => {
+      userRecords.map(async (rec) => {
         const stats =
           rec.containerId && (rec.status === 'running' || rec.status === 'paused')
             ? await this.docker.getContainerStats(rec.containerId, rec.memoryLimitMb)
             : undefined;
-        const proj = projectMap.get(rec.projectId);
+        const proj = ownedProjectMap.get(rec.projectId);
         const depStatus: DeploymentStatus | undefined =
           rec.kind === 'prod' && proj?.deployment?.status
             ? proj.deployment.status === 'paused'
@@ -1521,7 +1683,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     return {
       dockerAvailable: true,
-      maxRunning: sandboxConfig.maxRunning,
+      maxRunning: sandboxConfig.maxRunningPerUser,
       runningCount,
       pausedCount,
       stoppedCount,

@@ -1,6 +1,7 @@
 import type { ContainerStatus } from '@atoms-demo/shared';
 import { ArrowDownToLine, Play, RefreshCw, Terminal as TerminalIcon, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getOwnerToken } from '../../lib/owner-token';
 import { trpc } from '../../lib/trpc';
 
 interface TerminalPaneProps {
@@ -21,7 +22,11 @@ export function TerminalPane({ projectId, onStatusChanged }: TerminalPaneProps) 
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await trpc.sandbox.logs.query({ projectId, tail: 250 });
+        const res = await trpc.sandbox.logs.query({
+          projectId,
+          ownerToken: getOwnerToken(),
+          tail: 250,
+        });
         setLogs(res.logs);
         setStatus(res.status);
       } catch {
@@ -56,7 +61,7 @@ export function TerminalPane({ projectId, onStatusChanged }: TerminalPaneProps) 
   async function handleWake() {
     setWaking(true);
     try {
-      await trpc.sandbox.start.mutate({ projectId });
+      await trpc.sandbox.start.mutate({ projectId, ownerToken: getOwnerToken() });
       await fetchLogs(false);
       onStatusChanged?.();
     } finally {
@@ -104,7 +109,7 @@ export function TerminalPane({ projectId, onStatusChanged }: TerminalPaneProps) 
           <TerminalIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span
             className="text-[12.5px] font-medium text-zinc-100 truncate"
-            title={`云端实例：atoms-sb-${projectId.toLowerCase()}`}
+            title="项目实时运行日志"
           >
             运行日志
           </span>
@@ -123,7 +128,7 @@ export function TerminalPane({ projectId, onStatusChanged }: TerminalPaneProps) 
           </span>
           <span
             className="hidden lg:inline text-[11px] font-mono text-zinc-500 truncate"
-            title={`容器标识：atoms-sb-${projectId.toLowerCase()}`}
+            title="当前项目运行标识"
           >
             · {projectId.slice(0, 12)}
           </span>

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppDataBridge } from '../../lib/db-bridge';
+import { getOwnerToken } from '../../lib/owner-token';
 import { trpc } from '../../lib/trpc';
 import { type ViewportSize, useWorkspaceStore } from '../../stores/workspace';
 import { BuildingCanvas } from '../launchpad/BuildingCanvas';
@@ -77,7 +78,11 @@ export function ContainerPreviewPane({
 
   const fetchStatus = useCallback(async () => {
     try {
-      const state = await trpc.sandbox.status.query({ projectId, includeStats: true });
+      const state = await trpc.sandbox.status.query({
+        projectId,
+        ownerToken: getOwnerToken(),
+        includeStats: true,
+      });
       setSandboxState(state);
     } catch {
       // ignore transient network errors
@@ -160,17 +165,18 @@ export function ContainerPreviewPane({
   async function runLifecycleAction(action: 'start' | 'pause' | 'stop' | 'restart') {
     setActionBusy(action);
     setActionError(null);
+    const ownerToken = getOwnerToken();
     try {
       let nextState: SandboxStateInfo;
       if (action === 'start') {
-        nextState = await trpc.sandbox.start.mutate({ projectId });
+        nextState = await trpc.sandbox.start.mutate({ projectId, ownerToken });
         bumpPreviewNonce();
       } else if (action === 'pause') {
-        nextState = await trpc.sandbox.pause.mutate({ projectId });
+        nextState = await trpc.sandbox.pause.mutate({ projectId, ownerToken });
       } else if (action === 'stop') {
-        nextState = await trpc.sandbox.stop.mutate({ projectId });
+        nextState = await trpc.sandbox.stop.mutate({ projectId, ownerToken });
       } else {
-        nextState = await trpc.sandbox.restart.mutate({ projectId });
+        nextState = await trpc.sandbox.restart.mutate({ projectId, ownerToken });
         bumpPreviewNonce();
       }
       setSandboxState(nextState);

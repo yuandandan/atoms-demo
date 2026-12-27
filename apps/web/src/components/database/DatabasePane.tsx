@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getOwnerToken } from '../../lib/owner-token';
 import { trpc } from '../../lib/trpc';
 
 interface CollectionSummary {
@@ -82,11 +83,12 @@ export function DatabasePane({
 
   const loadSummaries = useCallback(async () => {
     setLoading(true);
+    const ownerToken = getOwnerToken();
     try {
       const [cloudRes, sqliteRes] = await Promise.all([
-        trpc.appData.summary.query({ projectId }),
+        trpc.appData.summary.query({ projectId, ownerToken }),
         isContainerProject
-          ? trpc.appData.sqliteSummary.query({ projectId }).catch(() => ({
+          ? trpc.appData.sqliteSummary.query({ projectId, ownerToken }).catch(() => ({
               supported: true,
               exists: false,
               dbFile: 'data/app.db',
@@ -135,17 +137,23 @@ export function DatabasePane({
         return;
       }
       setLoading(true);
+      const ownerToken = getOwnerToken();
       try {
         if (target.source === 'sqlite') {
           const res = await trpc.appData.sqliteTableRows.query({
             projectId,
+            ownerToken,
             table: target.name,
           });
           setSqliteColumns(res.columns);
           setSqliteRows(res.rows);
           setSqliteHasRowId(res.hasRowId);
         } else {
-          const rows = await trpc.appData.list.query({ projectId, collection: target.name });
+          const rows = await trpc.appData.list.query({
+            projectId,
+            ownerToken,
+            collection: target.name,
+          });
           setCloudRecords(rows);
         }
       } catch {
@@ -219,6 +227,7 @@ export function DatabasePane({
     try {
       await trpc.appData.create.mutate({
         projectId,
+        ownerToken: getOwnerToken(),
         collection: targetCol,
         data: parsedData as Record<string, unknown>,
       });
@@ -237,7 +246,7 @@ export function DatabasePane({
   }
 
   async function handleDeleteCloudRow(id: string) {
-    await trpc.appData.remove.mutate({ projectId, id });
+    await trpc.appData.remove.mutate({ projectId, ownerToken: getOwnerToken(), id });
     await loadSummaries();
     await loadActiveData(activeTarget);
     onRecordsChanged();
@@ -247,6 +256,7 @@ export function DatabasePane({
     if (!activeTarget || activeTarget.source !== 'sqlite' || !rowId) return;
     await trpc.appData.sqliteDeleteRow.mutate({
       projectId,
+      ownerToken: getOwnerToken(),
       table: activeTarget.name,
       rowId,
     });
@@ -258,7 +268,11 @@ export function DatabasePane({
   async function handleClearCollection() {
     if (!activeTarget || activeTarget.source !== 'cloud') return;
     if (!window.confirm(`确定清空集合「${activeTarget.name}」中的全部记录吗？`)) return;
-    await trpc.appData.clearCollection.mutate({ projectId, collection: activeTarget.name });
+    await trpc.appData.clearCollection.mutate({
+      projectId,
+      ownerToken: getOwnerToken(),
+      collection: activeTarget.name,
+    });
     await loadSummaries();
     await loadActiveData(activeTarget);
     onRecordsChanged();

@@ -28,7 +28,7 @@ app.use(
   cors({
     origin: '*',
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'X-Owner-Token'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Atoms-Owner-Token', 'X-Owner-Token'],
     maxAge: 86400,
   }),
 );

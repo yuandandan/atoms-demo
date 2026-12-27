@@ -48,6 +48,15 @@ const prodMemorySwapMb = Math.max(
   parsePositiveInt(process.env.PROD_SANDBOX_MEMORY_SWAP_MB, Math.round(prodMemoryMb * 1.5)),
 );
 
+const maxRunningPerUser = parsePositiveInt(
+  process.env.SANDBOX_MAX_RUNNING_PER_USER ?? process.env.SANDBOX_MAX_RUNNING,
+  2,
+);
+const globalMaxRunning = Math.max(
+  maxRunningPerUser,
+  parsePositiveInt(process.env.SANDBOX_GLOBAL_MAX_RUNNING, 6),
+);
+
 export const sandboxConfig = {
   dockerSocketPath: (process.env.DOCKER_SOCKET_PATH ?? '/var/run/docker.sock').trim(),
   baseImage: (process.env.SANDBOX_BASE_IMAGE ?? 'atoms-sandbox-base:latest').trim(),
@@ -56,7 +65,9 @@ export const sandboxConfig = {
   hostWorkspacesDir,
   deploymentsDir,
   hostDeploymentsDir,
-  maxRunning: parsePositiveInt(process.env.SANDBOX_MAX_RUNNING, 2),
+  maxRunning: maxRunningPerUser,
+  maxRunningPerUser,
+  globalMaxRunning,
   memoryMb,
   memorySwapMb,
   cpus: parsePositiveFloat(process.env.SANDBOX_CPUS, 1.0),

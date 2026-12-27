@@ -1,5 +1,6 @@
 import { BRIDGE_PREFIX } from '@atoms-demo/shared';
 import { useEffect } from 'react';
+import { getOwnerTokenHeaders } from './owner-token';
 
 interface DbBridgeRequest {
   prefix: string;
@@ -77,7 +78,9 @@ export function useAppDataBridge(projectId: string | undefined, onMutated?: () =
       }
 
       try {
-        const resp = await fetch(url);
+        const resp = await fetch(url, {
+          headers: getOwnerTokenHeaders(),
+        });
         if (!resp.ok) {
           reply({ ok: false, error: `HTTP ${resp.status}` });
           return;
@@ -131,24 +134,25 @@ export function useAppDataBridge(projectId: string | undefined, onMutated?: () =
       const url = payload.id ? `${base}/${encodeURIComponent(payload.id)}` : base;
 
       try {
+        const authHeaders = getOwnerTokenHeaders();
         let init: RequestInit = {
           method: 'GET',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
         };
         if (payload.method === 'create') {
           init = {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({ data: payload.data }),
           };
         } else if (payload.method === 'update') {
           init = {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({ data: payload.data }),
           };
         } else if (payload.method === 'remove') {
-          init = { method: 'DELETE' };
+          init = { method: 'DELETE', headers: authHeaders };
         }
 
         const resp = await fetch(url, init);

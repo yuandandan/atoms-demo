@@ -1,4 +1,5 @@
 import { type ChatAttachment, UPLOAD_LIMITS } from '@atoms-demo/shared';
+import { getOwnerToken, getOwnerTokenHeaders } from './owner-token';
 
 const ALLOWED_SET = new Set<string>(UPLOAD_LIMITS.ALLOWED_MIME_TYPES);
 
@@ -23,10 +24,12 @@ export async function uploadImageFile(projectId: string, file: File): Promise<Ch
 
   const formData = new FormData();
   formData.append('projectId', projectId);
+  formData.append('ownerToken', getOwnerToken());
   formData.append('file', file, file.name || 'image.png');
 
   const response = await fetch('/api/uploads', {
     method: 'POST',
+    headers: getOwnerTokenHeaders(),
     body: formData,
   });
 

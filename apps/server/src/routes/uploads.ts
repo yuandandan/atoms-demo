@@ -1,6 +1,8 @@
 import { UPLOAD_LIMITS } from '@atoms-demo/shared';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { prisma } from '../db.js';
+import { extractOwnerTokenFromHono } from '../lib/auth.js';
 import { logError } from '../middleware/logger.js';
 import {
   isAllowedImageMime,
@@ -14,6 +16,7 @@ export const uploadRoutes = new Hono();
 
 const jsonUploadSchema = z.object({
   projectId: z.string().min(1).max(64),
+  ownerToken: z.string().min(4).max(128).optional(),
   name: z.string().max(255).optional(),
   mimeType: z.string().optional(),
   dataBase64: z.string().min(1),
@@ -38,6 +41,8 @@ uploadRoutes.post('/', async (c) => {
       const formData = await c.req.formData();
       const rawProjectId = formData.get('projectId');
       const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
+      const rawOwnerToken = formData.get('ownerToken');
+      const explicitToken = typeof rawOwnerToken === 'string' ? rawOwnerToken.trim() : undefined;
       const file = formData.get('file');
 
       if (!projectId || !isValidProjectId(projectId)) {
@@ -45,6 +50,18 @@ uploadRoutes.post('/', async (c) => {
       }
       if (!(file instanceof File)) {
         return c.json({ error: 'Missing image file field ("file")' }, 400);
+      }
+
+      const project = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, ownerToken: true, isExample: true },
+      });
+      if (!project) {
+        return c.json({ error: 'Project not found' }, 404);
+      }
+      const ownerToken = extractOwnerTokenFromHono(c, explicitToken);
+      if (project.isExample || !ownerToken || project.ownerToken !== ownerToken) {
+        return c.json({ error: '无权限向该项目上传文件' }, 403);
       }
 
       const mimeType = file.type.toLowerCase();
@@ -83,9 +100,27 @@ uploadRoutes.post('/', async (c) => {
         );
       }
 
-      const { projectId, name, mimeType: declaredMime, dataBase64 } = parsed.data;
+      const {
+        projectId,
+        ownerToken: bodyOwnerToken,
+        name,
+        mimeType: declaredMime,
+        dataBase64,
+      } = parsed.data;
       if (!isValidProjectId(projectId)) {
         return c.json({ error: 'Invalid projectId' }, 400);
+      }
+
+      const project = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, ownerToken: true, isExample: true },
+      });
+      if (!project) {
+        return c.json({ error: 'Project not found' }, 404);
+      }
+      const ownerToken = extractOwnerTokenFromHono(c, bodyOwnerToken);
+      if (project.isExample || !ownerToken || project.ownerToken !== ownerToken) {
+        return c.json({ error: '无权限向该项目上传文件' }, 403);
       }
 
       const { buffer, mimeType } = parseBase64Payload(dataBase64, declaredMime);
@@ -130,6 +165,28 @@ uploadRoutes.get('/:projectId/:filename', async (c) => {
     return c.json({ error: 'Invalid upload path' }, 400);
   }
 
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true,
+      ownerToken: true,
+      isExample: true,
+      deployment: {
+        select: { status: true },
+      },
+    },
+  });
+  if (!project) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+
+  const ownerToken = extractOwnerTokenFromHono(c);
+  const isPubliclyLive = project.isExample || project.deployment?.status === 'live';
+  const isOwner = ownerToken !== null && project.ownerToken === ownerToken;
+  if (!isPubliclyLive && !isOwner) {
+    return c.json({ error: '无权限访问该文件' }, 403);
+  }
+
   const loaded = await readUploadedImage(projectId, filename);
   if (!loaded) {
     return c.json({ error: 'Uploaded image not found' }, 404);
@@ -140,7 +197,9 @@ uploadRoutes.get('/:projectId/:filename', async (c) => {
     headers: {
       'Content-Type': loaded.mimeType,
       'Content-Length': String(loaded.buffer.length),
-      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cache-Control': isPubliclyLive
+        ? 'public, max-age=31536000, immutable'
+        : 'private, max-age=3600',
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'Access-Control-Allow-Origin': '*',
     },

@@ -119,19 +119,24 @@ export function WorkspacePage() {
     return list;
   }, [ownerToken]);
 
-  const refreshDbCount = useCallback(async (projectId: string, sandboxMode?: SandboxMode) => {
-    try {
-      const [summary, sqlite] = await Promise.all([
-        trpc.appData.summary.query({ projectId }),
-        sandboxMode === 'container'
-          ? trpc.appData.sqliteSummary.query({ projectId }).catch(() => ({ totalRows: 0 }))
-          : Promise.resolve({ totalRows: 0 }),
-      ]);
-      setTotalDbRecords(summary.totalRecords + sqlite.totalRows);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const refreshDbCount = useCallback(
+    async (projectId: string, sandboxMode?: SandboxMode) => {
+      try {
+        const [summary, sqlite] = await Promise.all([
+          trpc.appData.summary.query({ projectId, ownerToken }),
+          sandboxMode === 'container'
+            ? trpc.appData.sqliteSummary
+                .query({ projectId, ownerToken })
+                .catch(() => ({ totalRows: 0 }))
+            : Promise.resolve({ totalRows: 0 }),
+        ]);
+        setTotalDbRecords(summary.totalRecords + sqlite.totalRows);
+      } catch {
+        // ignore
+      }
+    },
+    [ownerToken],
+  );
 
   const loadProject = useCallback(
     async (projectId: string) => {
@@ -318,6 +323,7 @@ export function WorkspacePage() {
     }
     const ver = await trpc.version.get.query({
       projectId: currentProject.id,
+      ownerToken,
       versionNumber,
     });
     setFiles(ver.files, true);
@@ -402,6 +408,28 @@ export function WorkspacePage() {
     await trpc.deployment.unpublish.mutate({ projectId: currentProject.id, ownerToken });
     await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
     showToast('已取消发布');
+  }
+
+  async function handleTogglePauseProjectDeployment(projectId: string, currentlyPaused: boolean) {
+    if (currentlyPaused) {
+      await trpc.deployment.resume.mutate({ projectId, ownerToken });
+      showToast('已恢复上线，访客打开链接即可访问');
+    } else {
+      await trpc.deployment.pause.mutate({ projectId, ownerToken });
+      showToast('已暂停线上访问');
+    }
+    await refreshProjectList();
+    if (currentProject?.id === projectId) {
+      await loadProject(projectId);
+    }
+  }
+
+  function handlePoolOrDeploymentMutated() {
+    bumpPreviewNonce();
+    void refreshProjectList();
+    if (currentProject) {
+      void loadProject(currentProject.id);
+    }
   }
 
   const executeChat = useCallback(
@@ -711,7 +739,7 @@ export function WorkspacePage() {
         onPreviewVersion={(v) => void handlePreviewVersion(v)}
         onRollbackVersion={handleRollbackVersion}
         onOpenPublish={() => setPublishOpen(true)}
-        onPoolMutated={() => bumpPreviewNonce()}
+        onPoolMutated={handlePoolOrDeploymentMutated}
       />
 
       {isLaunchpadMode ? (
@@ -730,6 +758,7 @@ export function WorkspacePage() {
           onLaunchBuild={handleLaunchFromLaunchpad}
           onSelectProject={(id) => void handleSelectProject(id)}
           onDeleteProject={handleDeleteProject}
+          onTogglePauseDeployment={handleTogglePauseProjectDeployment}
           onEnterIde={currentProject ? () => setForceIdeView(true) : undefined}
         />
       ) : (

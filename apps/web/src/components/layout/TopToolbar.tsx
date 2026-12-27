@@ -513,8 +513,9 @@ export function TopToolbar({
 
       {/* Right Controls */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* Global Container Pool Popover (shown when Docker sandbox engine is online) */}
-        {systemConfig?.containerSandboxAvailable && (
+        {/* Cloud Space & Published Apps Popover (scoped strictly to current user) */}
+        {(systemConfig?.containerSandboxAvailable ||
+          myProjects.some((p) => Boolean(p.deployment))) && (
           <SandboxPoolPopover
             currentProjectId={currentProject?.id}
             onSelectProject={onSelectProject}

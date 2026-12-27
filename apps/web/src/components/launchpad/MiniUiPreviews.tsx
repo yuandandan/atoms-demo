@@ -1,4 +1,4 @@
-import { Check, Coffee, MapPin, Sparkles, Timer } from 'lucide-react';
+import { Check, ClipboardList, MapPin, Sparkles, Timer } from 'lucide-react';
 import type { MiniPreviewKind } from './inspiration-data';
 
 interface MiniUiPreviewProps {
@@ -16,7 +16,7 @@ export function MiniUiPreview({ kind, isDark }: MiniUiPreviewProps) {
   const mutedLine = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.1)';
   const subtleBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.04)';
 
-  if (kind === 'coffee') {
+  if (kind === 'tickets') {
     return (
       <div
         className="relative h-[126px] w-full overflow-hidden p-3 flex items-center justify-center"
@@ -33,50 +33,58 @@ export function MiniUiPreview({ kind, isDark }: MiniUiPreviewProps) {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <div className="w-5 h-5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                <Coffee className="w-3 h-3 transition-transform duration-300 group-hover:-rotate-12" />
+                <ClipboardList className="w-3 h-3 transition-transform duration-300 group-hover:scale-110" />
               </div>
               <div>
                 <div
                   className="text-[9.5px] font-semibold leading-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  Kōhī Studio
+                  TrackFlow 工单台
                 </div>
                 <div className="text-[8px]" style={{ color: 'var(--text-muted)' }}>
-                  埃塞俄比亚 · 耶加雪菲
+                  12 条处理中 · 3 条紧急
                 </div>
               </div>
             </div>
-            <span className="rounded-full px-1.5 py-0.5 text-[8px] font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-              可预约
+            <span className="rounded-full px-1.5 py-0.5 text-[8px] font-medium bg-amber-500/15 text-amber-600 dark:text-amber-400">
+              P0
             </span>
           </div>
 
-          <div className="mt-2.5 flex items-center gap-1.5">
-            {['14:00', '15:30', '17:00'].map((slot, idx) => {
-              const active = idx === 1;
-              return (
-                <div
-                  key={slot}
-                  className={`flex-1 rounded-md py-1 text-center font-mono text-[8.5px] font-medium transition-all duration-300 ${
-                    active ? 'group-hover:scale-105' : ''
-                  }`}
-                  style={{
-                    backgroundColor: active ? '#d97706' : subtleBg,
-                    color: active ? '#ffffff' : 'var(--text-secondary)',
-                  }}
-                >
-                  {slot}
+          <div className="mt-2 space-y-1.5">
+            {[
+              { id: '#108', title: '支付回调偶发超时', status: '处理中', color: '#d97706' },
+              { id: '#107', title: '导出报表支持筛选', status: '已解决', color: '#10b981' },
+            ].map((ticket) => (
+              <div
+                key={ticket.id}
+                className="flex items-center justify-between gap-1.5 rounded-md px-1.5 py-1"
+                style={{ backgroundColor: subtleBg }}
+              >
+                <div className="flex items-center gap-1 min-w-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: ticket.color }}
+                  />
+                  <span
+                    className="font-mono text-[7.5px] shrink-0"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {ticket.id}
+                  </span>
+                  <span
+                    className="text-[8px] font-medium truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {ticket.title}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="mt-2 flex items-center justify-between">
-            <div className="h-1.5 w-20 rounded-full" style={{ backgroundColor: mutedLine }} />
-            <div className="text-[8px] font-mono font-semibold text-amber-600 dark:text-amber-400">
-              2 人 · 吧台手冲
-            </div>
+                <span className="text-[7.5px] font-medium shrink-0" style={{ color: ticket.color }}>
+                  {ticket.status}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
       </div>

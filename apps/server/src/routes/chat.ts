@@ -2,6 +2,7 @@ import { type SseEvent, chatRequestSchema } from '@atoms-demo/shared';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { runAgentTurn } from '../agent/orchestrator.js';
+import { ForbiddenError, NotFoundError } from '../lib/auth.js';
 import { chatRateLimiter } from '../middleware/rate-limit.js';
 import { ensureWritableProject } from '../services/project-service.js';
 import { migrateAttachmentsToProject } from '../services/upload-service.js';
@@ -45,6 +46,12 @@ chatRoutes.post('/', chatRateLimiter, async (c) => {
       }
     }
   } catch (err) {
+    if (err instanceof ForbiddenError) {
+      return c.json({ error: err.message }, 403);
+    }
+    if (err instanceof NotFoundError) {
+      return c.json({ error: err.message }, 404);
+    }
     return c.json({ error: err instanceof Error ? err.message : 'Unable to resolve project' }, 404);
   }
 

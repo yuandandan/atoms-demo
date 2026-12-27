@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { getOwnerToken } from '../../lib/owner-token';
 import { trpc } from '../../lib/trpc';
 
 export interface DeploymentSummary {
@@ -75,7 +76,7 @@ export function PublishModal({
     let cancelled = false;
     const poll = () => {
       trpc.deployment.get
-        .query({ projectId })
+        .query({ projectId, ownerToken: getOwnerToken() })
         .then((res) => {
           if (!cancelled) setRuntime(res?.runtime ?? null);
         })

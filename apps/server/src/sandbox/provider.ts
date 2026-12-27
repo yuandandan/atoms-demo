@@ -30,17 +30,17 @@ export interface SandboxProvider {
   init(): Promise<void>;
   isAvailable(): Promise<boolean>;
   getStatus(projectId: string, includeStats?: boolean): Promise<SandboxStateInfo>;
-  ensureRunning(projectId: string, files?: FileMap): Promise<SandboxStateInfo>;
+  ensureRunning(projectId: string, files?: FileMap, ownerToken?: string): Promise<SandboxStateInfo>;
   pause(projectId: string): Promise<SandboxStateInfo>;
   stop(projectId: string): Promise<SandboxStateInfo>;
-  restart(projectId: string, files?: FileMap): Promise<SandboxStateInfo>;
+  restart(projectId: string, files?: FileMap, ownerToken?: string): Promise<SandboxStateInfo>;
   destroy(projectId: string, removeFiles?: boolean): Promise<SandboxStateInfo>;
   syncFiles(projectId: string, files: FileMap): Promise<void>;
   upsertFile(projectId: string, filePath: string, content: string): Promise<void>;
   deleteFile(projectId: string, filePath: string): Promise<void>;
   exec(projectId: string, command: string, timeoutMs?: number): Promise<SandboxExecResult>;
   getLogs(projectId: string, tail?: number): Promise<string>;
-  getPoolSummary(): Promise<SandboxPoolSummary>;
+  getPoolSummary(ownerToken: string): Promise<SandboxPoolSummary>;
   touchActivity(projectId: string): void;
   getUpstreamEndpoint(projectId: string): Promise<SandboxEndpoint | null>;
 }
@@ -108,10 +108,10 @@ export class BrowserSandboxProvider implements SandboxProvider {
     return '';
   }
 
-  async getPoolSummary(): Promise<SandboxPoolSummary> {
+  async getPoolSummary(_ownerToken: string): Promise<SandboxPoolSummary> {
     return {
       dockerAvailable: false,
-      maxRunning: sandboxConfig.maxRunning,
+      maxRunning: sandboxConfig.maxRunningPerUser,
       runningCount: 0,
       pausedCount: 0,
       stoppedCount: 0,

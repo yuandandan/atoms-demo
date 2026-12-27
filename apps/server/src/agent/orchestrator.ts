@@ -288,7 +288,11 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
         .isContainerSandboxAvailable()
         .then(async (available) => {
           if (!available) return;
-          await sandboxManager.dockerProvider.ensureRunning(projectId, workspace.files);
+          await sandboxManager.dockerProvider.ensureRunning(
+            projectId,
+            workspace.files,
+            project.ownerToken,
+          );
           containerReady = true;
         })
         .catch((err) => {

@@ -7,10 +7,15 @@ import {
 } from '../agent/template.js';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
+import { ForbiddenError, NotFoundError, SYSTEM_OWNER_TOKEN } from '../lib/auth.js';
 import { logInfo } from '../middleware/logger.js';
-import { copyProjectUploads, rewriteAttachmentUrlsForFork } from './upload-service.js';
+import {
+  copyProjectUploads,
+  copyReferencedProjectUploads,
+  rewriteAttachmentUrlsForFork,
+} from './upload-service.js';
 
-export const SYSTEM_OWNER_TOKEN = '__atoms_system_examples__';
+export { SYSTEM_OWNER_TOKEN };
 
 /**
  * Idempotently seeds the 2 built-in showcase example projects along with
@@ -203,7 +208,7 @@ export async function forkProjectForOwner(
   });
 
   if (!source) {
-    throw new Error(`Source project not found: ${sourceProjectId}`);
+    throw new NotFoundError(`Project not found: ${sourceProjectId}`);
   }
 
   const filesToUse = overrideFiles ?? parseFilesJson(source.filesJson);
@@ -298,18 +303,98 @@ export async function forkProjectForOwner(
 }
 
 /**
+ * Cleanly forks a LIVE published share snapshot into the caller's own workspace.
+ * NEVER copies author's private messages, historical versions, context summaries,
+ * or private app records; only copies frozen published files and upload assets
+ * explicitly referenced in those files.
+ */
+export async function forkFromPublishedShare(params: {
+  sourceProjectId: string;
+  targetOwnerToken: string;
+  frozenFiles: FileMap;
+  customName?: string;
+}) {
+  const { sourceProjectId, targetOwnerToken, frozenFiles, customName } = params;
+  const source = await prisma.project.findUnique({
+    where: { id: sourceProjectId },
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      template: true,
+      sandboxMode: true,
+    },
+  });
+
+  if (!source) {
+    throw new NotFoundError(`Source project not found: ${sourceProjectId}`);
+  }
+
+  const newName = customName?.trim() || `${source.name} (副本)`;
+  const rawFilesJson = JSON.stringify(frozenFiles);
+
+  const forked = await prisma.$transaction(async (tx) => {
+    const created = await tx.project.create({
+      data: {
+        ownerToken: targetOwnerToken,
+        name: newName,
+        description: source.description,
+        template: source.template,
+        sandboxMode: source.sandboxMode,
+        filesJson: rawFilesJson,
+        currentVersion: 1,
+        isExample: false,
+      },
+    });
+
+    const srcPrefix = `/api/uploads/${source.id}/`;
+    const dstPrefix = `/api/uploads/${created.id}/`;
+    const finalFilesJson = rawFilesJson.includes(srcPrefix)
+      ? rawFilesJson.split(srcPrefix).join(dstPrefix)
+      : rawFilesJson;
+
+    if (finalFilesJson !== rawFilesJson) {
+      await tx.project.update({
+        where: { id: created.id },
+        data: { filesJson: finalFilesJson },
+      });
+    }
+
+    await tx.projectVersion.create({
+      data: {
+        projectId: created.id,
+        versionNumber: 1,
+        title: '从公开分享应用复制初始化',
+        filesJson: finalFilesJson,
+        changedFilesJson: JSON.stringify(Object.keys(frozenFiles)),
+      },
+    });
+
+    return { ...created, filesJson: finalFilesJson };
+  });
+
+  await copyReferencedProjectUploads(source.id, forked.id, rawFilesJson);
+
+  return forked;
+}
+
+/**
  * Ensures the caller has write ownership of a project.
- * If the target project is a built-in example (or belongs to someone else),
- * silently forks it into the caller's ownerToken and returns the forked copy.
+ * - Built-in examples (`isExample === true`) auto-fork into the caller's workspace.
+ * - Own projects (`ownerToken === caller`) are returned directly.
+ * - Another user's private project is STRICTLY rejected with ForbiddenError (never forked).
  */
 export async function ensureWritableProject(projectId: string, ownerToken: string) {
   const existing = await prisma.project.findUnique({ where: { id: projectId } });
   if (!existing) {
-    throw new Error(`Project not found: ${projectId}`);
+    throw new NotFoundError(`Project not found: ${projectId}`);
   }
-  if (existing.isExample || existing.ownerToken !== ownerToken) {
+  if (existing.isExample) {
     const forked = await forkProjectForOwner(existing.id, ownerToken);
     return { project: forked, forked: true, fromProjectId: existing.id };
+  }
+  if (existing.ownerToken !== ownerToken) {
+    throw new ForbiddenError('无权限操作该项目');
   }
   return { project: existing, forked: false, fromProjectId: null as string | null };
 }

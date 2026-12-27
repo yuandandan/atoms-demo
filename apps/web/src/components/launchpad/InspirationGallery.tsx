@@ -1,4 +1,13 @@
-import { ArrowRight, BarChart3, Briefcase, Coffee, Globe, Palette, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  BarChart3,
+  Box,
+  Briefcase,
+  Compass,
+  Globe,
+  Palette,
+  Sparkles,
+} from 'lucide-react';
 import { useState } from 'react';
 import { MiniUiPreview } from './MiniUiPreviews';
 import {
@@ -17,7 +26,7 @@ interface InspirationGalleryProps {
 
 const CATEGORY_ICONS: Record<InspirationCategory, typeof Sparkles> = {
   all: Sparkles,
-  booking: Coffee,
+  booking: Compass,
   dashboard: BarChart3,
   brand: Globe,
   workspace: Briefcase,
@@ -128,10 +137,25 @@ export function InspirationGallery({
                       {tpl.categoryLabel}
                     </span>
                     <span
-                      className="text-[10.5px] font-medium"
-                      style={{ color: 'var(--text-muted)' }}
+                      data-testid={`inspiration-mode-badge-${tpl.id}`}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0"
+                      style={{
+                        backgroundColor:
+                          tpl.recommendedMode === 'container'
+                            ? 'var(--status-success-bg)'
+                            : 'var(--bg-subtle)',
+                        color:
+                          tpl.recommendedMode === 'container'
+                            ? 'var(--status-success)'
+                            : 'var(--text-secondary)',
+                      }}
                     >
-                      {tpl.badge}
+                      {tpl.recommendedMode === 'container' ? (
+                        <Box className="w-2.5 h-2.5" />
+                      ) : (
+                        <Globe className="w-2.5 h-2.5" />
+                      )}
+                      <span>{tpl.recommendedMode === 'container' ? '推荐全栈' : '推荐轻量'}</span>
                     </span>
                   </div>
 

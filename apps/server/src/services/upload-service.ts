@@ -211,6 +211,46 @@ export async function migrateAttachmentsToProject(
   return migrated;
 }
 
+/**
+ * Copies ONLY uploaded files explicitly referenced inside `filesJson` from `fromProjectId`
+ * into `toProjectId` (used when forking from a public share link so unreferenced private
+ * chat attachments are never copied).
+ */
+export async function copyReferencedProjectUploads(
+  fromProjectId: string,
+  toProjectId: string,
+  filesJson: string,
+): Promise<void> {
+  if (!isValidProjectId(fromProjectId) || !isValidProjectId(toProjectId)) return;
+  if (fromProjectId === toProjectId) return;
+
+  const escapedFrom = fromProjectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const refRe = new RegExp(
+    `/api/uploads/${escapedFrom}/([a-zA-Z0-9_-]{1,80}\\.(?:png|jpg|jpeg|webp|gif))`,
+    'g',
+  );
+  const filenames = new Set<string>();
+  for (const match of filesJson.matchAll(refRe)) {
+    const filename = match[1];
+    if (filename && isValidUploadFilename(filename)) {
+      filenames.add(filename);
+    }
+  }
+  if (filenames.size === 0) return;
+
+  for (const filename of filenames) {
+    const srcPath = resolveSafeUploadPath(fromProjectId, filename);
+    const dstPath = resolveSafeUploadPath(toProjectId, filename);
+    if (!srcPath || !dstPath) continue;
+    try {
+      await fs.mkdir(path.dirname(dstPath), { recursive: true });
+      await fs.copyFile(srcPath, dstPath);
+    } catch {
+      // ignore missing individual file
+    }
+  }
+}
+
 export function rewriteAttachmentUrlsForFork(
   attachmentsJson: string | null,
   fromProjectId: string,

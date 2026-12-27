@@ -27,10 +27,17 @@ import {
   parseStringArrayJson,
   prisma,
 } from '../db.js';
+import {
+  assertProjectOwnerAccess,
+  assertProjectReadAccess,
+  ownerTokenSchema,
+  toTrpcError,
+} from '../lib/auth.js';
 import { getSandboxPolicyLimits, sandboxManager } from '../sandbox/index.js';
 import {
   createBlankProject,
   ensureWritableProject,
+  forkFromPublishedShare,
   forkProjectForOwner,
   generateDeploySlug,
 } from '../services/project-service.js';
@@ -44,7 +51,50 @@ const t = initTRPC.create();
 const publicProcedure = t.procedure;
 const router = t.router;
 
-const ownerTokenSchema = z.string().min(4).max(128);
+async function requireProjectReadAccess(projectId: string, ownerToken: string) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true,
+      name: true,
+      ownerToken: true,
+      isExample: true,
+      sandboxMode: true,
+    },
+  });
+  if (!project) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+  }
+  try {
+    assertProjectReadAccess(project, ownerToken);
+  } catch (err) {
+    throw toTrpcError(err);
+  }
+  return project;
+}
+
+async function requireProjectOwnerAccess(projectId: string, ownerToken: string) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true,
+      name: true,
+      ownerToken: true,
+      isExample: true,
+      sandboxMode: true,
+      filesJson: true,
+    },
+  });
+  if (!project) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+  }
+  try {
+    assertProjectOwnerAccess(project, ownerToken);
+  } catch (err) {
+    throw toTrpcError(err);
+  }
+  return project;
+}
 
 export const appRouter = router({
   system: router({
@@ -311,6 +361,18 @@ export const appRouter = router({
         }),
       )
       .mutation(async ({ input }) => {
+        const existing = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, isExample: true, ownerToken: true },
+        });
+        if (!existing) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        try {
+          assertProjectReadAccess(existing, input.ownerToken, '无权限复制他人的私有项目');
+        } catch (err) {
+          throw toTrpcError(err);
+        }
         const forked = await forkProjectForOwner(
           input.projectId,
           input.ownerToken,
@@ -338,7 +400,15 @@ export const appRouter = router({
           });
         }
 
-        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+        let project: Awaited<ReturnType<typeof ensureWritableProject>>['project'];
+        let forked: boolean;
+        try {
+          const resolved = await ensureWritableProject(input.projectId, input.ownerToken);
+          project = resolved.project;
+          forked = resolved.forked;
+        } catch (err) {
+          throw toTrpcError(err);
+        }
         const existingFiles = parseFilesJson(project.filesJson);
         const nextFiles: Record<string, string> = {};
         const changedFiles: string[] = [];
@@ -453,8 +523,9 @@ export const appRouter = router({
 
   version: router({
     list: publicProcedure
-      .input(z.object({ projectId: z.string().min(1) }))
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
       .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         const versions = await prisma.projectVersion.findMany({
           where: { projectId: input.projectId },
           orderBy: { versionNumber: 'desc' },
@@ -469,8 +540,15 @@ export const appRouter = router({
       }),
 
     get: publicProcedure
-      .input(z.object({ projectId: z.string().min(1), versionNumber: z.number().int().positive() }))
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          versionNumber: z.number().int().positive(),
+        }),
+      )
       .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         const version = await prisma.projectVersion.findUnique({
           where: {
             projectId_versionNumber: {
@@ -501,7 +579,15 @@ export const appRouter = router({
         }),
       )
       .mutation(async ({ input }) => {
-        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+        let project: Awaited<ReturnType<typeof ensureWritableProject>>['project'];
+        let forked: boolean;
+        try {
+          const resolved = await ensureWritableProject(input.projectId, input.ownerToken);
+          project = resolved.project;
+          forked = resolved.forked;
+        } catch (err) {
+          throw toTrpcError(err);
+        }
 
         const target = await prisma.projectVersion.findUnique({
           where: {
@@ -567,9 +653,64 @@ export const appRouter = router({
   }),
 
   deployment: router({
-    get: publicProcedure
-      .input(z.object({ projectId: z.string().min(1) }))
+    list: publicProcedure
+      .input(z.object({ ownerToken: ownerTokenSchema }))
       .query(async ({ input }) => {
+        const deps = await prisma.deployment.findMany({
+          where: {
+            project: {
+              ownerToken: input.ownerToken,
+              isExample: false,
+            },
+          },
+          include: {
+            project: {
+              select: {
+                id: true,
+                name: true,
+                sandboxMode: true,
+                currentVersion: true,
+              },
+            },
+          },
+          orderBy: { updatedAt: 'desc' },
+        });
+
+        return Promise.all(
+          deps.map(async (dep) => {
+            const status: DeploymentStatus = dep.status === 'paused' ? 'paused' : 'live';
+            const deployMode: DeployMode =
+              dep.deployMode === 'container' ? 'container' : 'snapshot';
+            const runtime =
+              deployMode === 'container'
+                ? await sandboxManager.dockerProvider
+                    .getProdStatus(dep.slug, dep.projectId, true, status)
+                    .catch(() => null)
+                : null;
+            return {
+              id: dep.id,
+              projectId: dep.project.id,
+              projectName: dep.project.name,
+              sandboxMode: (dep.project.sandboxMode === 'container'
+                ? 'container'
+                : 'browser') as SandboxMode,
+              currentVersion: dep.project.currentVersion,
+              slug: dep.slug,
+              versionNumber: dep.versionNumber,
+              status,
+              deployMode,
+              runtime,
+              publishedAt: dep.publishedAt.toISOString(),
+              updatedAt: dep.updatedAt.toISOString(),
+            };
+          }),
+        );
+      }),
+
+    get: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         const dep = await prisma.deployment.findUnique({ where: { projectId: input.projectId } });
         if (!dep) return null;
         const status: DeploymentStatus = dep.status === 'paused' ? 'paused' : 'live';
@@ -596,7 +737,15 @@ export const appRouter = router({
     publish: publicProcedure
       .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
       .mutation(async ({ input }) => {
-        const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
+        let project: Awaited<ReturnType<typeof ensureWritableProject>>['project'];
+        let forked: boolean;
+        try {
+          const resolved = await ensureWritableProject(input.projectId, input.ownerToken);
+          project = resolved.project;
+          forked = resolved.forked;
+        } catch (err) {
+          throw toTrpcError(err);
+        }
         const existing = await prisma.deployment.findUnique({ where: { projectId: project.id } });
         const slug = existing?.slug ?? generateDeploySlug(project.name);
         const deployMode: DeployMode =
@@ -609,7 +758,7 @@ export const appRouter = router({
           if (!available) {
             throw new TRPCError({
               code: 'PRECONDITION_FAILED',
-              message: 'Docker 容器引擎当前不可用，无法发布独立全栈容器。',
+              message: '云端运行空间引擎当前不可用，无法发布独立全栈应用。',
             });
           }
           try {
@@ -618,6 +767,7 @@ export const appRouter = router({
               project.id,
               slug,
               files,
+              project.ownerToken,
             );
             runtime = result.state;
             buildMs = result.buildMs;
@@ -766,6 +916,7 @@ export const appRouter = router({
         if (!dep) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Published application not found' });
         }
+        const status: DeploymentStatus = dep.status === 'paused' ? 'paused' : 'live';
         return {
           id: dep.id,
           slug: dep.slug,
@@ -773,9 +924,9 @@ export const appRouter = router({
           projectName: dep.project.name,
           description: dep.project.description,
           versionNumber: dep.versionNumber,
-          status: (dep.status === 'paused' ? 'paused' : 'live') as DeploymentStatus,
+          status,
           deployMode: (dep.deployMode === 'container' ? 'container' : 'snapshot') as DeployMode,
-          files: parseFilesJson(dep.filesJson),
+          files: status === 'live' ? parseFilesJson(dep.filesJson) : {},
           publishedAt: dep.publishedAt.toISOString(),
           updatedAt: dep.updatedAt.toISOString(),
         };
@@ -788,16 +939,27 @@ export const appRouter = router({
         if (!dep) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Deployment not found' });
         }
+        if (dep.status !== 'live') {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: '该应用当前已暂停访问，暂不支持复制',
+          });
+        }
         const frozenFiles = parseFilesJson(dep.filesJson);
-        const forked = await forkProjectForOwner(dep.projectId, input.ownerToken, frozenFiles);
+        const forked = await forkFromPublishedShare({
+          sourceProjectId: dep.projectId,
+          targetOwnerToken: input.ownerToken,
+          frozenFiles,
+        });
         return { projectId: forked.id, name: forked.name };
       }),
   }),
 
   appData: router({
     summary: publicProcedure
-      .input(z.object({ projectId: z.string().min(1) }))
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
       .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         const grouped = await prisma.appRecord.groupBy({
           by: ['collection'],
           where: { projectId: input.projectId },
@@ -813,8 +975,15 @@ export const appRouter = router({
       }),
 
     list: publicProcedure
-      .input(z.object({ projectId: z.string().min(1), collection: z.string().min(1) }))
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          collection: z.string().min(1),
+        }),
+      )
       .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         if (!isValidCollectionName(input.collection)) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid collection name' });
         }
@@ -835,11 +1004,13 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
           collection: z.string().min(1),
           data: z.record(z.string(), z.unknown()),
         }),
       )
       .mutation(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         if (!isValidCollectionName(input.collection)) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid collection name' });
         }
@@ -871,8 +1042,15 @@ export const appRouter = router({
       }),
 
     remove: publicProcedure
-      .input(z.object({ projectId: z.string().min(1), id: z.string().min(1) }))
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          id: z.string().min(1),
+        }),
+      )
       .mutation(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         await prisma.appRecord.deleteMany({
           where: { id: input.id, projectId: input.projectId },
         });
@@ -880,8 +1058,15 @@ export const appRouter = router({
       }),
 
     clearCollection: publicProcedure
-      .input(z.object({ projectId: z.string().min(1), collection: z.string().min(1) }))
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
+          collection: z.string().min(1),
+        }),
+      )
       .mutation(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         const res = await prisma.appRecord.deleteMany({
           where: { projectId: input.projectId, collection: input.collection },
         });
@@ -889,13 +1074,10 @@ export const appRouter = router({
       }),
 
     sqliteSummary: publicProcedure
-      .input(z.object({ projectId: z.string().min(1) }))
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
       .query(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, sandboxMode: true },
-        });
-        if (!project || project.sandboxMode !== 'container') {
+        const project = await requireProjectReadAccess(input.projectId, input.ownerToken);
+        if (project.sandboxMode !== 'container') {
           return {
             supported: true,
             exists: false,
@@ -911,11 +1093,13 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
           table: z.string().min(1).max(64),
           limit: z.number().int().min(1).max(500).optional().default(200),
         }),
       )
       .query(async ({ input }) => {
+        await requireProjectReadAccess(input.projectId, input.ownerToken);
         try {
           return listProjectSqliteRows(input.projectId, input.table, input.limit);
         } catch (err) {
@@ -930,11 +1114,13 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
           table: z.string().min(1).max(64),
           rowId: z.number().int().positive(),
         }),
       )
       .mutation(async ({ input }) => {
+        await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         try {
           return deleteProjectSqliteRow(input.projectId, input.table, input.rowId);
         } catch (err) {
@@ -951,17 +1137,12 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
           includeStats: z.boolean().optional().default(true),
         }),
       )
       .query(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectReadAccess(input.projectId, input.ownerToken);
         const mode: SandboxMode = project.sandboxMode === 'container' ? 'container' : 'browser';
         const state = await sandboxManager
           .getProvider(mode)
@@ -976,17 +1157,11 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
-          ownerToken: ownerTokenSchema.optional(),
+          ownerToken: ownerTokenSchema,
         }),
       )
       .mutation(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true, filesJson: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return sandboxManager.browserProvider.getStatus(project.id);
         }
@@ -994,17 +1169,21 @@ export const appRouter = router({
         if (!available) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
-            message: 'Docker 容器沙箱引擎当前不可用',
+            message: '云端运行空间引擎当前不可用',
           });
         }
         try {
           const files = parseFilesJson(project.filesJson);
-          const state = await sandboxManager.dockerProvider.ensureRunning(project.id, files);
+          const state = await sandboxManager.dockerProvider.ensureRunning(
+            project.id,
+            files,
+            project.ownerToken,
+          );
           return { ...state, projectName: project.name };
         } catch (err) {
           throw new TRPCError({
             code: 'INTERNAL_SERVER_ERROR',
-            message: err instanceof Error ? err.message : '容器启动失败',
+            message: err instanceof Error ? err.message : '运行空间启动失败',
           });
         }
       }),
@@ -1013,17 +1192,11 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
-          ownerToken: ownerTokenSchema.optional(),
+          ownerToken: ownerTokenSchema,
         }),
       )
       .mutation(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return sandboxManager.browserProvider.getStatus(project.id);
         }
@@ -1035,17 +1208,11 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
-          ownerToken: ownerTokenSchema.optional(),
+          ownerToken: ownerTokenSchema,
         }),
       )
       .mutation(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return sandboxManager.browserProvider.getStatus(project.id);
         }
@@ -1057,22 +1224,20 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
-          ownerToken: ownerTokenSchema.optional(),
+          ownerToken: ownerTokenSchema,
         }),
       )
       .mutation(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true, filesJson: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return sandboxManager.browserProvider.getStatus(project.id);
         }
         const files = parseFilesJson(project.filesJson);
-        const state = await sandboxManager.dockerProvider.restart(project.id, files);
+        const state = await sandboxManager.dockerProvider.restart(
+          project.id,
+          files,
+          project.ownerToken,
+        );
         return { ...state, projectName: project.name };
       }),
 
@@ -1080,17 +1245,11 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
-          ownerToken: ownerTokenSchema.optional(),
+          ownerToken: ownerTokenSchema,
         }),
       )
       .mutation(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, name: true, sandboxMode: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectOwnerAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return sandboxManager.browserProvider.getStatus(project.id);
         }
@@ -1102,17 +1261,12 @@ export const appRouter = router({
       .input(
         z.object({
           projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema,
           tail: z.number().int().min(10).max(500).optional().default(180),
         }),
       )
       .query(async ({ input }) => {
-        const project = await prisma.project.findUnique({
-          where: { id: input.projectId },
-          select: { id: true, sandboxMode: true },
-        });
-        if (!project) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
-        }
+        const project = await requireProjectReadAccess(input.projectId, input.ownerToken);
         if (project.sandboxMode !== 'container') {
           return { logs: '', status: 'running' as const };
         }
@@ -1123,36 +1277,86 @@ export const appRouter = router({
         return { logs, status: state.status };
       }),
 
-    pool: publicProcedure.query(async () => {
-      return sandboxManager.dockerProvider.getPoolSummary();
-    }),
+    pool: publicProcedure
+      .input(z.object({ ownerToken: ownerTokenSchema }))
+      .query(async ({ input }) => {
+        return sandboxManager.dockerProvider.getPoolSummary(input.ownerToken);
+      }),
 
     prodStart: publicProcedure
-      .input(z.object({ slug: z.string().min(1) }))
+      .input(z.object({ slug: z.string().min(1), ownerToken: ownerTokenSchema }))
       .mutation(async ({ input }) => {
-        const dep = await prisma.deployment.findUnique({ where: { slug: input.slug } });
+        const dep = await prisma.deployment.findUnique({
+          where: { slug: input.slug },
+          include: {
+            project: {
+              select: { id: true, ownerToken: true, isExample: true },
+            },
+          },
+        });
         if (!dep || dep.deployMode !== 'container') {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Published container not found' });
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该线上应用' });
+        }
+        try {
+          assertProjectOwnerAccess(dep.project, input.ownerToken, '无权限操作该线上应用');
+        } catch (err) {
+          throw toTrpcError(err);
         }
         if (dep.status === 'paused') {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
-            message: '该发布应用已暂停，请先在 Publish 弹窗点击「恢复上线」。',
+            message: '该发布应用已暂停，请先在「发布管理」弹窗点击「恢复上线」。',
           });
         }
-        return sandboxManager.dockerProvider.ensureProdRunning(dep.slug, dep.projectId);
+        return sandboxManager.dockerProvider.ensureProdRunning(
+          dep.slug,
+          dep.projectId,
+          dep.project.ownerToken,
+        );
       }),
 
     prodStop: publicProcedure
-      .input(z.object({ slug: z.string().min(1) }))
+      .input(z.object({ slug: z.string().min(1), ownerToken: ownerTokenSchema }))
       .mutation(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({
+          where: { slug: input.slug },
+          include: {
+            project: {
+              select: { id: true, ownerToken: true, isExample: true },
+            },
+          },
+        });
+        if (!dep || dep.deployMode !== 'container') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该线上应用' });
+        }
+        try {
+          assertProjectOwnerAccess(dep.project, input.ownerToken, '无权限操作该线上应用');
+        } catch (err) {
+          throw toTrpcError(err);
+        }
         await sandboxManager.dockerProvider.stopProdContainer(input.slug);
         return { ok: true };
       }),
 
     prodDestroy: publicProcedure
-      .input(z.object({ slug: z.string().min(1) }))
+      .input(z.object({ slug: z.string().min(1), ownerToken: ownerTokenSchema }))
       .mutation(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({
+          where: { slug: input.slug },
+          include: {
+            project: {
+              select: { id: true, ownerToken: true, isExample: true },
+            },
+          },
+        });
+        if (!dep || dep.deployMode !== 'container') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该线上应用' });
+        }
+        try {
+          assertProjectOwnerAccess(dep.project, input.ownerToken, '无权限操作该线上应用');
+        } catch (err) {
+          throw toTrpcError(err);
+        }
         await sandboxManager.dockerProvider.destroyProdContainer(input.slug, false);
         return { ok: true };
       }),

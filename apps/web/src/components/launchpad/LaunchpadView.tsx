@@ -46,6 +46,7 @@ interface LaunchpadViewProps {
   onLaunchBuild: (prompt: string, stagedFiles: File[], sandboxMode: SandboxMode) => Promise<void>;
   onSelectProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => Promise<void>;
+  onTogglePauseDeployment?: (projectId: string, currentlyPaused: boolean) => Promise<void>;
   onEnterIde?: () => void;
 }
 
@@ -63,6 +64,7 @@ export function LaunchpadView({
   onLaunchBuild,
   onSelectProject,
   onDeleteProject,
+  onTogglePauseDeployment,
   onEnterIde,
 }: LaunchpadViewProps) {
   const {
@@ -231,6 +233,9 @@ export function LaunchpadView({
 
   function handleFillPrompt(tpl: InspirationTemplate) {
     setInput(tpl.prompt);
+    if (containerAvailable) {
+      setPreferredSandboxMode(tpl.recommendedMode);
+    }
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (el) {
@@ -243,7 +248,11 @@ export function LaunchpadView({
 
   function handleDirectBuild(tpl: InspirationTemplate) {
     if (isLaunching) return;
-    void onLaunchBuild(tpl.prompt, [], activeSandboxMode);
+    const targetMode: SandboxMode = containerAvailable ? tpl.recommendedMode : 'browser';
+    if (containerAvailable) {
+      setPreferredSandboxMode(targetMode);
+    }
+    void onLaunchBuild(tpl.prompt, [], targetMode);
   }
 
   return (
@@ -525,12 +534,13 @@ export function LaunchpadView({
           onDirectBuild={handleDirectBuild}
         />
 
-        {/* Featured Full-Stack Examples & Recent User Projects */}
+        {/* Featured Showcase Examples & Recent User Projects */}
         <ProjectShowcaseSection
           projects={projects}
           isDark={isDark}
           onSelectProject={onSelectProject}
           onDeleteProject={onDeleteProject}
+          onTogglePauseDeployment={onTogglePauseDeployment}
         />
       </div>
 

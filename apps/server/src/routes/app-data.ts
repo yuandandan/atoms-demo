@@ -1,14 +1,46 @@
 import { APP_DATA_LIMITS, isValidCollectionName } from '@atoms-demo/shared';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { parseJsonSafe, prisma } from '../db.js';
+import { extractOwnerTokenFromHono } from '../lib/auth.js';
 
 export const appDataRoutes = new Hono();
+
+async function verifyAppDataAccess(c: Context, projectId: string) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true,
+      ownerToken: true,
+      isExample: true,
+      deployment: {
+        select: { status: true, deployMode: true },
+      },
+    },
+  });
+  if (!project) {
+    return c.json({ error: 'Project not found' }, 404);
+  }
+
+  const ownerToken = extractOwnerTokenFromHono(c);
+  const isOwner = ownerToken !== null && project.ownerToken === ownerToken;
+  const isLiveSnapshotShare =
+    project.deployment?.status === 'live' && project.deployment?.deployMode === 'snapshot';
+
+  if (project.isExample || isOwner || isLiveSnapshotShare) {
+    return null;
+  }
+
+  return c.json({ error: '无权限访问该项目数据' }, 403);
+}
 
 appDataRoutes.get('/:projectId/:collection', async (c) => {
   const { projectId, collection } = c.req.param();
   if (!isValidCollectionName(collection)) {
     return c.json({ error: 'Invalid collection name' }, 400);
   }
+
+  const denied = await verifyAppDataAccess(c, projectId);
+  if (denied) return denied;
 
   const rows = await prisma.appRecord.findMany({
     where: { projectId, collection },
@@ -32,13 +64,8 @@ appDataRoutes.post('/:projectId/:collection', async (c) => {
     return c.json({ error: 'Invalid collection name' }, 400);
   }
 
-  const projectExists = await prisma.project.findUnique({
-    where: { id: projectId },
-    select: { id: true },
-  });
-  if (!projectExists) {
-    return c.json({ error: 'Project not found' }, 404);
-  }
+  const denied = await verifyAppDataAccess(c, projectId);
+  if (denied) return denied;
 
   const body = await c.req.json().catch(() => null);
   const payload = body && typeof body === 'object' && 'data' in body ? body.data : body;
@@ -87,6 +114,9 @@ appDataRoutes.patch('/:projectId/:collection/:id', async (c) => {
     return c.json({ error: 'Invalid collection name' }, 400);
   }
 
+  const denied = await verifyAppDataAccess(c, projectId);
+  if (denied) return denied;
+
   const existing = await prisma.appRecord.findFirst({
     where: { id, projectId, collection },
   });
@@ -129,6 +159,9 @@ appDataRoutes.delete('/:projectId/:collection/:id', async (c) => {
     return c.json({ error: 'Invalid collection name' }, 400);
   }
 
+  const denied = await verifyAppDataAccess(c, projectId);
+  if (denied) return denied;
+
   await prisma.appRecord.deleteMany({
     where: { id, projectId, collection },
   });
@@ -140,6 +173,9 @@ appDataRoutes.delete('/:projectId/:collection', async (c) => {
   if (!isValidCollectionName(collection)) {
     return c.json({ error: 'Invalid collection name' }, 400);
   }
+
+  const denied = await verifyAppDataAccess(c, projectId);
+  if (denied) return denied;
 
   const res = await prisma.appRecord.deleteMany({
     where: { projectId, collection },

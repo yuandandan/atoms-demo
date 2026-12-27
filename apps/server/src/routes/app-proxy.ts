@@ -182,7 +182,7 @@ appProxyRoutes.all('/:slug/*', async (c) => {
     where: { slug },
     include: {
       project: {
-        select: { id: true, name: true },
+        select: { id: true, name: true, ownerToken: true },
       },
     },
   });
@@ -232,7 +232,7 @@ appProxyRoutes.all('/:slug/*', async (c) => {
   if (!endpoint) {
     // Scale-to-Zero on-demand automatic wake (serialized per-slug by provider lock)
     try {
-      await provider.ensureProdRunning(slug, deployment.projectId);
+      await provider.ensureProdRunning(slug, deployment.projectId, deployment.project.ownerToken);
       endpoint = await provider.getProdUpstreamEndpoint(slug);
     } catch (err) {
       logError('prod_gateway_wake_failed', err, { slug, projectId: deployment.projectId });
@@ -258,7 +258,7 @@ appProxyRoutes.all('/:slug/*', async (c) => {
   } catch (err) {
     // Single self-heal retry if container was externally stopped just before proxy call
     try {
-      await provider.ensureProdRunning(slug, deployment.projectId);
+      await provider.ensureProdRunning(slug, deployment.projectId, deployment.project.ownerToken);
       const freshEndpoint = await provider.getProdUpstreamEndpoint(slug);
       if (freshEndpoint) {
         provider.touchProdActivity(slug);
