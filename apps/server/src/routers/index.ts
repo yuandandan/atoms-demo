@@ -1,5 +1,7 @@
 import {
   APP_DATA_LIMITS,
+  type DeployMode,
+  type DeploymentStatus,
   PROTECTED_FILES,
   REASONING_EFFORTS,
   type ReasoningEffort,
@@ -32,6 +34,11 @@ import {
   forkProjectForOwner,
   generateDeploySlug,
 } from '../services/project-service.js';
+import {
+  deleteProjectSqliteRow,
+  getProjectSqliteSummary,
+  listProjectSqliteRows,
+} from '../services/project-sqlite-service.js';
 
 const t = initTRPC.create();
 const publicProcedure = t.procedure;
@@ -79,6 +86,8 @@ export const appRouter = router({
               select: {
                 slug: true,
                 versionNumber: true,
+                status: true,
+                deployMode: true,
                 updatedAt: true,
               },
             },
@@ -104,6 +113,10 @@ export const appRouter = router({
             ? {
                 slug: p.deployment.slug,
                 versionNumber: p.deployment.versionNumber,
+                status: (p.deployment.status === 'paused' ? 'paused' : 'live') as DeploymentStatus,
+                deployMode: (p.deployment.deployMode === 'container'
+                  ? 'container'
+                  : 'snapshot') as DeployMode,
                 updatedAt: p.deployment.updatedAt.toISOString(),
               }
             : null,
@@ -196,6 +209,12 @@ export const appRouter = router({
                 id: project.deployment.id,
                 slug: project.deployment.slug,
                 versionNumber: project.deployment.versionNumber,
+                status: (project.deployment.status === 'paused'
+                  ? 'paused'
+                  : 'live') as DeploymentStatus,
+                deployMode: (project.deployment.deployMode === 'container'
+                  ? 'container'
+                  : 'snapshot') as DeployMode,
                 publishedAt: project.deployment.publishedAt.toISOString(),
                 updatedAt: project.deployment.updatedAt.toISOString(),
               }
@@ -260,7 +279,10 @@ export const appRouter = router({
     delete: publicProcedure
       .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
       .mutation(async ({ input }) => {
-        const existing = await prisma.project.findUnique({ where: { id: input.projectId } });
+        const existing = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          include: { deployment: true },
+        });
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
         if (existing.isExample || existing.ownerToken !== input.ownerToken) {
           throw new TRPCError({
@@ -271,6 +293,11 @@ export const appRouter = router({
         await prisma.project.delete({ where: { id: input.projectId } });
         if (existing.sandboxMode === 'container') {
           await sandboxManager.dockerProvider.destroy(input.projectId, true).catch(() => {});
+        }
+        if (existing.deployment && existing.deployment.deployMode === 'container') {
+          await sandboxManager.dockerProvider
+            .destroyProdContainer(existing.deployment.slug, true)
+            .catch(() => {});
         }
         return { ok: true };
       }),
@@ -545,11 +572,22 @@ export const appRouter = router({
       .query(async ({ input }) => {
         const dep = await prisma.deployment.findUnique({ where: { projectId: input.projectId } });
         if (!dep) return null;
+        const status: DeploymentStatus = dep.status === 'paused' ? 'paused' : 'live';
+        const deployMode: DeployMode = dep.deployMode === 'container' ? 'container' : 'snapshot';
+        const runtime =
+          deployMode === 'container'
+            ? await sandboxManager.dockerProvider
+                .getProdStatus(dep.slug, dep.projectId, true, status)
+                .catch(() => null)
+            : null;
         return {
           id: dep.id,
           projectId: dep.projectId,
           slug: dep.slug,
           versionNumber: dep.versionNumber,
+          status,
+          deployMode,
+          runtime,
           publishedAt: dep.publishedAt.toISOString(),
           updatedAt: dep.updatedAt.toISOString(),
         };
@@ -560,6 +598,36 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const { project, forked } = await ensureWritableProject(input.projectId, input.ownerToken);
         const existing = await prisma.deployment.findUnique({ where: { projectId: project.id } });
+        const slug = existing?.slug ?? generateDeploySlug(project.name);
+        const deployMode: DeployMode =
+          project.sandboxMode === 'container' ? 'container' : 'snapshot';
+
+        let runtime = null;
+        let buildMs: number | undefined;
+        if (deployMode === 'container') {
+          const available = await sandboxManager.isContainerSandboxAvailable();
+          if (!available) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: 'Docker 容器引擎当前不可用，无法发布独立全栈容器。',
+            });
+          }
+          try {
+            const files = parseFilesJson(project.filesJson);
+            const result = await sandboxManager.dockerProvider.publishContainerDeployment(
+              project.id,
+              slug,
+              files,
+            );
+            runtime = result.state;
+            buildMs = result.buildMs;
+          } catch (err) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: err instanceof Error ? err.message : '容器构建与发布失败',
+            });
+          }
+        }
 
         const dep = existing
           ? await prisma.deployment.update({
@@ -567,14 +635,18 @@ export const appRouter = router({
               data: {
                 versionNumber: project.currentVersion,
                 filesJson: project.filesJson,
+                status: 'live',
+                deployMode,
               },
             })
           : await prisma.deployment.create({
               data: {
                 projectId: project.id,
-                slug: generateDeploySlug(project.name),
+                slug,
                 versionNumber: project.currentVersion,
                 filesJson: project.filesJson,
+                status: 'live',
+                deployMode,
               },
             });
 
@@ -583,9 +655,97 @@ export const appRouter = router({
           forked,
           slug: dep.slug,
           versionNumber: dep.versionNumber,
+          status: 'live' as DeploymentStatus,
+          deployMode,
+          runtime,
+          buildMs,
           publishedAt: dep.publishedAt.toISOString(),
           updatedAt: dep.updatedAt.toISOString(),
         };
+      }),
+
+    pause: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          include: { deployment: true },
+        });
+        if (!project || !project.deployment) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该项目的发布记录' });
+        }
+        if (project.isExample || project.ownerToken !== input.ownerToken) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: '无权限暂停该发布应用' });
+        }
+
+        const updated = await prisma.deployment.update({
+          where: { projectId: project.id },
+          data: { status: 'paused' },
+        });
+
+        if (updated.deployMode === 'container') {
+          await sandboxManager.dockerProvider.stopProdContainer(updated.slug).catch(() => {});
+        }
+
+        return {
+          ok: true,
+          slug: updated.slug,
+          status: 'paused' as DeploymentStatus,
+          deployMode: (updated.deployMode === 'container' ? 'container' : 'snapshot') as DeployMode,
+        };
+      }),
+
+    resume: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          include: { deployment: true },
+        });
+        if (!project || !project.deployment) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该项目的发布记录' });
+        }
+        if (project.isExample || project.ownerToken !== input.ownerToken) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: '无权限恢复该发布应用' });
+        }
+
+        const updated = await prisma.deployment.update({
+          where: { projectId: project.id },
+          data: { status: 'live' },
+        });
+
+        // Scale-to-Zero: do not force-boot container on resume; next visitor request wakes it on demand
+        return {
+          ok: true,
+          slug: updated.slug,
+          status: 'live' as DeploymentStatus,
+          deployMode: (updated.deployMode === 'container' ? 'container' : 'snapshot') as DeployMode,
+        };
+      }),
+
+    unpublish: publicProcedure
+      .input(z.object({ projectId: z.string().min(1), ownerToken: ownerTokenSchema }))
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          include: { deployment: true },
+        });
+        if (!project || !project.deployment) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: '未找到该项目的发布记录' });
+        }
+        if (project.isExample || project.ownerToken !== input.ownerToken) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: '无权限取消发布该应用' });
+        }
+
+        const slug = project.deployment.slug;
+        const deployMode = project.deployment.deployMode;
+        await prisma.deployment.delete({ where: { projectId: project.id } });
+
+        if (deployMode === 'container') {
+          await sandboxManager.dockerProvider.destroyProdContainer(slug, true).catch(() => {});
+        }
+
+        return { ok: true, slug };
       }),
 
     getBySlug: publicProcedure
@@ -613,6 +773,8 @@ export const appRouter = router({
           projectName: dep.project.name,
           description: dep.project.description,
           versionNumber: dep.versionNumber,
+          status: (dep.status === 'paused' ? 'paused' : 'live') as DeploymentStatus,
+          deployMode: (dep.deployMode === 'container' ? 'container' : 'snapshot') as DeployMode,
           files: parseFilesJson(dep.filesJson),
           publishedAt: dep.publishedAt.toISOString(),
           updatedAt: dep.updatedAt.toISOString(),
@@ -724,6 +886,63 @@ export const appRouter = router({
           where: { projectId: input.projectId, collection: input.collection },
         });
         return { deleted: res.count };
+      }),
+
+    sqliteSummary: publicProcedure
+      .input(z.object({ projectId: z.string().min(1) }))
+      .query(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, sandboxMode: true },
+        });
+        if (!project || project.sandboxMode !== 'container') {
+          return {
+            supported: true,
+            exists: false,
+            dbFile: 'data/app.db',
+            tables: [],
+            totalRows: 0,
+          };
+        }
+        return getProjectSqliteSummary(project.id);
+      }),
+
+    sqliteTableRows: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          table: z.string().min(1).max(64),
+          limit: z.number().int().min(1).max(500).optional().default(200),
+        }),
+      )
+      .query(async ({ input }) => {
+        try {
+          return listProjectSqliteRows(input.projectId, input.table, input.limit);
+        } catch (err) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: err instanceof Error ? err.message : '读取项目 SQLite 数据失败',
+          });
+        }
+      }),
+
+    sqliteDeleteRow: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          table: z.string().min(1).max(64),
+          rowId: z.number().int().positive(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return deleteProjectSqliteRow(input.projectId, input.table, input.rowId);
+        } catch (err) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: err instanceof Error ? err.message : '删除 SQLite 行失败',
+          });
+        }
       }),
   }),
 
@@ -907,6 +1126,36 @@ export const appRouter = router({
     pool: publicProcedure.query(async () => {
       return sandboxManager.dockerProvider.getPoolSummary();
     }),
+
+    prodStart: publicProcedure
+      .input(z.object({ slug: z.string().min(1) }))
+      .mutation(async ({ input }) => {
+        const dep = await prisma.deployment.findUnique({ where: { slug: input.slug } });
+        if (!dep || dep.deployMode !== 'container') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Published container not found' });
+        }
+        if (dep.status === 'paused') {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: '该发布应用已暂停，请先在 Publish 弹窗点击「恢复上线」。',
+          });
+        }
+        return sandboxManager.dockerProvider.ensureProdRunning(dep.slug, dep.projectId);
+      }),
+
+    prodStop: publicProcedure
+      .input(z.object({ slug: z.string().min(1) }))
+      .mutation(async ({ input }) => {
+        await sandboxManager.dockerProvider.stopProdContainer(input.slug);
+        return { ok: true };
+      }),
+
+    prodDestroy: publicProcedure
+      .input(z.object({ slug: z.string().min(1) }))
+      .mutation(async ({ input }) => {
+        await sandboxManager.dockerProvider.destroyProdContainer(input.slug, false);
+        return { ok: true };
+      }),
   }),
 });
 

@@ -1,6 +1,10 @@
 import type { FileMap, SandboxMode } from '@atoms-demo/shared';
 import { nanoid } from 'nanoid';
-import { EXAMPLE_PROJECTS, createStarterFiles } from '../agent/template.js';
+import {
+  EXAMPLE_PROJECTS,
+  createContainerStarterFiles,
+  createStarterFiles,
+} from '../agent/template.js';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logInfo } from '../middleware/logger.js';
@@ -148,7 +152,7 @@ export async function createBlankProject(
   name?: string,
   sandboxMode: SandboxMode = 'browser',
 ) {
-  const files = createStarterFiles();
+  const files = sandboxMode === 'container' ? createContainerStarterFiles() : createStarterFiles();
   const projectName = name?.trim() || '未命名应用';
 
   return prisma.$transaction(async (tx) => {
@@ -157,7 +161,7 @@ export async function createBlankProject(
         ownerToken,
         name: projectName,
         description: '',
-        template: 'react-tailwind-db',
+        template: sandboxMode === 'container' ? 'fullstack-container' : 'react-tailwind-db',
         sandboxMode,
         filesJson: JSON.stringify(files),
         currentVersion: 1,

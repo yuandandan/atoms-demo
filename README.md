@@ -7,10 +7,10 @@
 ## 核心特性
 
 - **免登录匿名隔离 & 预置高颜值示例项目**：首次打开自动分配浏览器持久化 `owner_token`，内置 2 个自带真实云端初始数据的多文件示例应用（**Kōhī 精品咖啡馆预约系统**、**Pulse 敏捷任务看板**）；访客在示例项目发消息、改代码或发布时自动**静默 Fork** 至个人工作区，零污染原示例。
-- **双引擎沙箱架构（浏览器 Sandpack + 后端 Docker 隔离容器）**：
+- **双引擎沙箱架构（浏览器 Sandpack + 后端全栈 Docker 隔离容器）**：
   - **浏览器沙箱（`browser`）**：客户端 Sandpack 无头打包，极速启动、零服务器算力消耗，适合纯前端原型、内置示例与高配额试玩。
-  - **云端容器（`container`）**：通过零原生依赖的 Unix Socket Docker Engine 客户端动态调度独立 Linux 容器（预热 `atoms-sandbox-base:latest` 镜像 + `/workspace/node_modules` 软链挂载，2–3 秒冷启），具备硬隔离配额（`0.5 vCPU / 256MB RAM / 384MB Swap / 64 PIDs / CapDrop=ALL / no-new-privileges`）、同源 HTTPS 反向代理 `/sandbox/:projectId/*`（含 Vite HMR WebSocket 透明隧道）、Agent 第 7 工具 **`runCommand`** 真实 `npx tsc --noEmit` 编译自检、右侧 **`Terminal`** 实时终端日志面板与全局 **「容器池」** 监控弹窗。
-  - **四态生命周期 + 全局并发 LRU 治理**：闲置 3 分钟自动 `docker pause`（0% CPU，毫秒唤醒）→ 5 分钟自动 `docker stop`（释放 100% 内存，保留卷与 DB 快照）→ 30 分钟自动 `docker rm` 回收；当活跃容器数（`running + paused`）达到并发上限（默认 `2`）时，自动按 `lastActiveAt` 执行 **LRU 休眠驱逐**释放内存，守护低配宿主机零 OOM。
+  - **云端全栈容器（`container`）**：基于 `node:22-alpine` 预热镜像（构建期通过 `esbuild` 将 `lucide-react` 1,500+ 图标预打包为单文件高速 ESM Bundle 彻底根治 esbuild/Rollup 内存尖峰，保留完整 `.d.ts` 类型定义），内置 **Hono 独立后端（`server/index.ts`）+ Node 22 原生独立 SQLite（`server/db.ts` → `data/app.db`）**；开发态硬隔离配额（`1.0 vCPU / 512MB RAM / 768MB Swap / 128 PIDs / CapDrop=ALL / no-new-privileges`）、同源 HTTPS 反向代理 `/sandbox/:projectId/*`（含 Vite HMR WebSocket 隧道与 `/api/*` 后端代理）、健康探活自愈、Agent 第 7 工具 **`runCommand`**（支持 `npx tsc --noEmit`、`npm run build` 与 `curl http://127.0.0.1:3000/api/...` 接口实测）、右侧 **`Database`** 独立 SQLite 表可视化与 **`Terminal`** 实时终端日志面板。
+  - **独立生产容器发布（Scale-to-Zero）+ 共享池化 LRU 治理**：容器项目点击 `Publish` 时自动执行 `vite build --base=/app/<slug>/` 并将 `dist/` + `server/` + 独立 `data/app.db` 冻结至专属发布目录，拉起不运行 Vite 的极轻生产容器 `atoms-pub-<slug>`（`256MB` 硬限、实测仅 ~45–70MB，挂载在 `/app/:slug/*`）；闲置 5 分钟自动 `docker stop` 缩容归零（Scale-to-Zero），有流量访问时 1–2 秒网关层按需自动唤醒；支持一键 **「暂停访问」**（立刻停容器释放 100% 内存，访问返回 503 提示页不唤醒）、**「恢复上线」** 与 **「取消发布」**；开发容器与发布容器共享全局并发上限（默认 `2`）与 LRU 自动休眠驱逐。
 - **两阶段服务端 Agent 引擎 + AG-UI 风格 SSE 事件流**：
   - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS + 搜图 + 容器命令工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
   - **7 个内置工具**：5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）+ 1 个真实图库搜索工具（`searchImages`）+ 1 个容器模式专属安全白名单命令工具（`runCommand`，无 Shell 注入风险，超时 30s、输出截断 4KB，支持 `npx tsc --noEmit` 真实编译自检）。
@@ -34,14 +34,14 @@
 
 ## 双引擎沙箱对比与生产级资源治理
 
-| 维度 | 浏览器沙箱 (`browser`) | 云端容器 (`container`) |
+| 维度 | 浏览器沙箱 (`browser`) | 云端全栈容器 (`container`) |
 | --- | --- | --- |
-| **执行内核** | 客户端 Sandpack 无头打包 | 独立 Docker Linux 容器（`node:20-alpine` + Vite 6 + TypeScript） |
+| **执行内核** | 客户端 Sandpack 无头打包 | 独立 Docker Linux 容器（`node:22-alpine` + 预打包 `lucide-react` + Vite 6 + Hono + `node:sqlite`） |
 | **冷启动速度** | 毫秒级（纯浏览器内） | **2–3 秒**（预热基础镜像 + `/opt/sandbox-deps/node_modules` 软链复用） |
-| **服务端算力与隔离** | 零服务器算力 | `0.5 vCPU` · `256MB RAM` (`384MB Swap`) · `64 PIDs` · `CapDrop: ALL` · `no-new-privileges` |
-| **Agent 编译自检** | 浏览器运行时错误捕获 | 真实容器内 **`runCommand`** 执行 `npx tsc --noEmit`，有错自动修复 |
-| **预览与热更新** | 跨源 iframe + `postMessage` 桥接 | 同源 HTTPS 反向代理 `/sandbox/:projectId/*` + Vite HMR WebSocket 隧道 |
-| **空闲回收与并发治理** | 无需回收 | **四态状态机**：`3m pause` (0% CPU) → `5m stop` (释放 100% 内存) → `30m rm`；全局上限 2 容器 **LRU 自动休眠** |
+| **服务端算力与隔离** | 零服务器算力 | 开发容器 `1.0C / 512MB (768MB Swap) / 128 PIDs`；发布容器 `0.5C / 256MB / 64 PIDs`；`CapDrop: ALL` |
+| **后端与数据库** | Atoms Cloud 集合（`app_records`） | 独立 Hono API（`server/index.ts`）+ 独立持久化 SQLite（`data/app.db`）+ Database 面板可视化 |
+| **Agent 编译与接口自检** | 浏览器运行时错误捕获 | 真实容器内 **`runCommand`** 执行 `npx tsc --noEmit` + `curl http://127.0.0.1:3000/api/...` |
+| **线上发布与生命周期** | 冻结快照 `/share/:slug`（支持暂停/恢复） | 独立生产容器 `/app/:slug/*`（仅跑 Node/Hono ~50MB），**5m Scale-to-Zero** 按需唤醒 + 手动暂停/恢复/下线 |
 
 ---
 

@@ -23,6 +23,7 @@ import {
 import { getDeepSeekModel } from './llm.js';
 import {
   CONTAINER_ENGINEER_ADDON,
+  CONTAINER_PLANNER_ADDON,
   ENGINEER_SYSTEM_PROMPT,
   PLANNER_SYSTEM_PROMPT,
 } from './prompts.js';
@@ -422,10 +423,14 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       ];
 
       let plannerStepRecorded = false;
+      const plannerSystemPrompt = isContainerMode
+        ? `${PLANNER_SYSTEM_PROMPT}${CONTAINER_PLANNER_ADDON}`
+        : PLANNER_SYSTEM_PROMPT;
+
       const plannerStream = streamText({
         model,
         system: buildSystemPromptWithSummary(
-          PLANNER_SYSTEM_PROMPT,
+          plannerSystemPrompt,
           activeContextSummary,
           activeCompactedCount,
         ),
@@ -607,7 +612,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       plannerText ? `\nArchitect Plan from Planner:\n${plannerText}` : '',
       `\nUser Request:\n${userPromptWithContext}`,
       isContainerMode && containerReady
-        ? '\nNow execute the required file edits using the tools, then run `runCommand({ command: "npx tsc --noEmit" })` inside the container to verify zero TypeScript errors, and finally provide a concise summary.'
+        ? '\nNow execute the required full-stack file edits using the tools (backend in server/db.ts + server/index.ts using Hono + node:sqlite, frontend calling apiFetch from src/lib/api.ts), then run `runCommand({ command: "npx tsc --noEmit" })` and test `curl -s http://127.0.0.1:3000/api/health` (plus core API endpoints) inside the container before providing a concise summary.'
         : '\nNow execute the required file edits using the tools and then provide a concise summary.',
     ]
       .filter(Boolean)

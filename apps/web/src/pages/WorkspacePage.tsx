@@ -2,6 +2,8 @@ import type {
   ChatAttachment,
   ChatRequest,
   ContextUsageInfo,
+  DeployMode,
+  DeploymentStatus,
   PreviewErrorInfo,
   SandboxMode,
   SseEvent,
@@ -44,6 +46,8 @@ interface LoadedProject {
     id: string;
     slug: string;
     versionNumber: number;
+    status: DeploymentStatus;
+    deployMode: DeployMode;
     publishedAt: string;
     updatedAt: string;
   } | null;
@@ -115,10 +119,15 @@ export function WorkspacePage() {
     return list;
   }, [ownerToken]);
 
-  const refreshDbCount = useCallback(async (projectId: string) => {
+  const refreshDbCount = useCallback(async (projectId: string, sandboxMode?: SandboxMode) => {
     try {
-      const summary = await trpc.appData.summary.query({ projectId });
-      setTotalDbRecords(summary.totalRecords);
+      const [summary, sqlite] = await Promise.all([
+        trpc.appData.summary.query({ projectId }),
+        sandboxMode === 'container'
+          ? trpc.appData.sqliteSummary.query({ projectId }).catch(() => ({ totalRows: 0 }))
+          : Promise.resolve({ totalRows: 0 }),
+      ]);
+      setTotalDbRecords(summary.totalRecords + sqlite.totalRows);
     } catch {
       // ignore
     }
@@ -142,6 +151,9 @@ export function WorkspacePage() {
         deployment: data.deployment,
       });
       setTotalDbRecords(data.recordCount);
+      if (data.sandboxMode === 'container') {
+        void refreshDbCount(data.id, 'container');
+      }
       setFiles(data.files, true);
       setPreviewingVersion(null);
       clearPreviewErrors();
@@ -152,7 +164,7 @@ export function WorkspacePage() {
         setActiveTab('preview');
       }
     },
-    [ownerToken, setFiles, setPreviewingVersion, clearPreviewErrors, setActiveTab],
+    [ownerToken, setFiles, setPreviewingVersion, clearPreviewErrors, setActiveTab, refreshDbCount],
   );
 
   // Fetch server model & system configuration (read-only, zero secrets)
@@ -365,10 +377,36 @@ export function WorkspacePage() {
         navigate(`/project/${res.projectId}`, { replace: true });
       }
       await loadProject(res.projectId);
-      showToast(`已发布冻结快照 v${res.versionNumber} 到 /share/${res.slug}`);
+      const urlPath = res.deployMode === 'container' ? `/app/${res.slug}/` : `/share/${res.slug}`;
+      showToast(
+        res.deployMode === 'container'
+          ? `已构建并发布独立全栈容器 v${res.versionNumber} 至 ${urlPath}`
+          : `已发布冻结快照 v${res.versionNumber} 到 ${urlPath}`,
+      );
     } finally {
       setPublishing(false);
     }
+  }
+
+  async function handlePauseDeployment() {
+    if (!currentProject) return;
+    await trpc.deployment.pause.mutate({ projectId: currentProject.id, ownerToken });
+    await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
+    showToast('已暂停线上访问并释放发布容器内存');
+  }
+
+  async function handleResumeDeployment() {
+    if (!currentProject) return;
+    await trpc.deployment.resume.mutate({ projectId: currentProject.id, ownerToken });
+    await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
+    showToast('已恢复上线（访客打开链接将按需自动唤醒）');
+  }
+
+  async function handleUnpublishDeployment() {
+    if (!currentProject) return;
+    await trpc.deployment.unpublish.mutate({ projectId: currentProject.id, ownerToken });
+    await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
+    showToast('已取消发布并清理独立发布容器');
   }
 
   const executeChat = useCallback(
@@ -763,7 +801,9 @@ export function WorkspacePage() {
                   onResolveError={handleResolveError}
                   onExitVersionPreview={() => void handlePreviewVersion(null)}
                   onRollbackVersion={(v) => void handleRollbackVersion(v)}
-                  onDbMutated={() => void refreshDbCount(currentProject.id)}
+                  onDbMutated={() =>
+                    void refreshDbCount(currentProject.id, currentProject.sandboxMode)
+                  }
                 />
               ) : (
                 <PreviewPane
@@ -791,7 +831,10 @@ export function WorkspacePage() {
             {activeTab === 'database' && (
               <DatabasePane
                 projectId={currentProject.id}
-                onRecordsChanged={() => void refreshDbCount(currentProject.id)}
+                sandboxMode={currentProject.sandboxMode}
+                onRecordsChanged={() =>
+                  void refreshDbCount(currentProject.id, currentProject.sandboxMode)
+                }
               />
             )}
 
@@ -809,12 +852,17 @@ export function WorkspacePage() {
       {currentProject && (
         <PublishModal
           open={publishOpen}
+          projectId={currentProject.id}
           projectName={currentProject.name}
+          sandboxMode={currentProject.sandboxMode}
           currentVersion={currentProject.currentVersion}
           deployment={currentProject.deployment}
           publishing={publishing}
           onClose={() => setPublishOpen(false)}
           onPublish={handlePublish}
+          onPause={handlePauseDeployment}
+          onResume={handleResumeDeployment}
+          onUnpublish={handleUnpublishDeployment}
         />
       )}
 

@@ -199,7 +199,7 @@ export function ContainerPreviewPane({
   const showBuildingCanvas = isInitialTemplate && !manualPeekPreview;
   const status = sandboxState?.status ?? 'creating';
   const stats = sandboxState?.stats;
-  const limits = sandboxState?.limits ?? { memoryMb: 256, cpus: 0.5, pidsLimit: 64 };
+  const limits = sandboxState?.limits ?? { memoryMb: 512, cpus: 1, pidsLimit: 128 };
   const previewSrc = `/sandbox/${projectId}/?v=${previewNonce}`;
 
   const statusBadge =

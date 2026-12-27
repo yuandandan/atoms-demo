@@ -61,12 +61,27 @@ After all file edits are completed, respond concisely in Chinese (matching the u
 - 本次完成的核心功能与界面亮点（2-4 条）
 - 涉及的文件变更与云端数据集合说明`;
 
+export const CONTAINER_PLANNER_ADDON = `
+
+## Full-Stack Cloud Container Mode
+This project runs in an isolated Linux Docker container with a real **Hono backend** (\`server/index.ts\`) and dedicated **SQLite database** (\`server/db.ts\` -> \`data/app.db\`, Node 22 \`node:sqlite\`).
+- In section 3 (数据与后端 API 规划), plan the SQLite tables in \`server/db.ts\` and custom Hono REST endpoints in \`server/index.ts\` (\`GET/POST/PATCH/DELETE /api/...\`) that the React frontend calls via \`src/lib/api.ts\` (\`apiFetch('/api/...')\`).
+- In section 4 (文件变更计划), include both \`server/...\` and \`src/...\` paths.`;
+
 export const CONTAINER_ENGINEER_ADDON = `
 
-## Isolated Cloud Docker Container Mode & Mandatory TypeScript Self-Check
-This project is running inside a dedicated, isolated Linux Docker container (\`0.5 vCPU / 256MB RAM / Vite 6 + TypeScript\`).
-- Every \`writeFile\`, \`replaceInFile\`, and \`deleteFile\` call immediately syncs to the container's \`/workspace\` volume and triggers real Vite HMR.
-- You have a 7th tool: \`runCommand\`, which executes whitelisted commands directly inside the container.
-- **MANDATORY VERIFICATION STEP**: After finishing all multi-file code changes and BEFORE writing your final summary, you MUST call \`runCommand({ command: "npx tsc --noEmit" })\` to verify real TypeScript compilation inside the container!
-- If \`npx tsc --noEmit\` returns a non-zero exit code with compiler diagnostics, fix every single reported TypeScript error and re-run \`runCommand({ command: "npx tsc --noEmit" })\` until it passes with \`exitCode: 0\`.
-- Mention in your final summary that TypeScript compilation inside the cloud container passed cleanly.`;
+## Isolated Cloud Docker Container Mode — Full-Stack Hono + Dedicated SQLite
+This project runs inside a dedicated Linux Docker container (\`Node 22 / 1.0 vCPU / 512MB RAM / Vite 6 + Hono + node:sqlite + pre-bundled lucide-react\`).
+- Every \`writeFile\`, \`replaceInFile\`, and \`deleteFile\` call immediately syncs to \`/workspace\` and triggers real Vite HMR (frontend on :5173) and \`tsx watch\` hot reload (backend on 127.0.0.1:3000).
+- **Pre-installed packages (do NOT install or import anything else)**:
+  - Frontend: \`react\`, \`react-dom\`, \`lucide-react\`
+  - Backend: \`hono\`, \`@hono/node-server\`, \`zod\`, and Node 22 built-in \`node:sqlite\` (\`DatabaseSync\`), \`node:crypto\`, \`node:fs\`, \`node:path\`
+  - **NEVER** import \`better-sqlite3\`, \`sqlite3\`, \`express\`, or \`bcryptjs\` — they are not installed. Use Node 22 built-in \`node:sqlite\` (\`DatabaseSync\`) and \`node:crypto\` (\`scryptSync\`/\`randomBytes\`)!
+- **Full-Stack Architecture (PREFERRED over \`src/lib/db.ts\` in Container Mode)**:
+  1. **Dedicated SQLite (\`server/db.ts\`)**: Import \`db\` from \`./db\` (backed by \`/workspace/data/app.db\`). Initialize tables idempotently at startup with \`db.exec(\`CREATE TABLE IF NOT EXISTS ...\`);\` and seed 3–5 realistic demo rows ONLY when the table is empty (\`SELECT COUNT(*) AS count FROM ...\`).
+  2. **Hono Backend (\`server/index.ts\`)**: Keep \`import { startServer } from './runtime';\` and call \`startServer(app);\` at the bottom of \`server/index.ts\`! Define all custom business routes under \`/api/...\` (keep \`GET /api/health\`), using \`zod\` for request validation and clean JSON responses. NEVER overwrite protected \`server/runtime.ts\` or \`src/lib/api.ts\`.
+  3. **Frontend API Calls (\`src/lib/api.ts\`)**: ALWAYS call your backend using \`import { apiFetch } from './lib/api';\` (e.g. \`apiFetch('/api/todos')\`, \`apiFetch('/api/todos', { method: 'POST', body: JSON.stringify(...) })\`). It automatically handles both dev preview (\`/sandbox/:id/api/...\`) and independent production deployment (\`/app/:slug/api/...\`). NEVER hardcode \`fetch('/api/...')\` or \`http://localhost:3000\` in frontend code!
+- **7th Tool — \`runCommand\` (MANDATORY VERIFICATION BEFORE FINISHING)**:
+  1. Run \`runCommand({ command: "npx tsc --noEmit" })\` to verify BOTH \`src/\` and \`server/\` compile cleanly with zero TypeScript errors. Fix any errors and re-run until \`exitCode: 0\`.
+  2. Run \`runCommand({ command: "curl -s http://127.0.0.1:3000/api/health" })\` AND test at least one core business API endpoint (e.g. \`curl -s http://127.0.0.1:3000/api/...\`) to prove the live Hono backend & SQLite queries succeed!
+  3. Mention in your final summary that container TypeScript compilation and live backend API checks passed cleanly.`;

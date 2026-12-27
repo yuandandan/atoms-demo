@@ -228,6 +228,16 @@ sandboxProxyRoutes.all('/:projectId/*', async (c) => {
   try {
     return await proxyHttpRequest(endpoint.host, endpoint.port, upstreamPath, c.req.raw);
   } catch (err) {
+    // Automatic health self-heal: if container is running but Vite died, restart once and retry
+    const healed = await provider.healDevContainer(projectId).catch(() => null);
+    if (healed) {
+      provider.touchActivity(projectId);
+      try {
+        return await proxyHttpRequest(healed.host, healed.port, upstreamPath, c.req.raw);
+      } catch {
+        // fall through to 502
+      }
+    }
     return c.json(
       {
         error: 'Failed to reach sandbox container',

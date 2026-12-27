@@ -84,7 +84,7 @@ jobs:
           PORT="${SSH_PORT:-22}"
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
           sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" \
-            "mkdir -p /data/apps/atoms-demo/data/uploads /data/apps/atoms-demo/sandboxes /data/apps/atoms-demo/docker-sandbox"
+            "mkdir -p /data/apps/atoms-demo/data/uploads /data/apps/atoms-demo/sandboxes /data/apps/atoms-demo/deployments /data/apps/atoms-demo/docker-sandbox"
           sshpass -e scp ${SSH_OPTS} -P "${PORT}" \
             atoms-demo-image.tar.gz \
             docker-compose.yml \
@@ -94,6 +94,8 @@ jobs:
             docker/sandbox/Dockerfile \
             docker/sandbox/package.json \
             docker/sandbox/entrypoint.sh \
+            docker/sandbox/prebundle-lucide.mjs \
+            docker/sandbox/static-server.mjs \
             "${SSH_USER}@${SSH_HOST}:/data/apps/atoms-demo/docker-sandbox/"
           echo "镜像包、沙箱构建上下文与配置文件已上传至 /data/apps/atoms-demo/"
 
@@ -136,7 +138,7 @@ jobs:
           cd /data/apps/atoms-demo
 
           echo "[deploy] Checking sandbox base image atoms-sandbox-base:latest..."
-          SANDBOX_HASH="$(sha256sum docker-sandbox/Dockerfile docker-sandbox/package.json docker-sandbox/entrypoint.sh | sha256sum | awk '{print $1}')"
+          SANDBOX_HASH="$(sha256sum docker-sandbox/Dockerfile docker-sandbox/package.json docker-sandbox/entrypoint.sh docker-sandbox/prebundle-lucide.mjs docker-sandbox/static-server.mjs | sha256sum | awk '{print $1}')"
           PREV_HASH="$(cat docker-sandbox/.build-hash 2>/dev/null || true)"
           if ! docker image inspect atoms-sandbox-base:latest >/dev/null 2>&1 || [ "${SANDBOX_HASH}" != "${PREV_HASH}" ]; then
             echo "[deploy] Building atoms-sandbox-base:latest..."

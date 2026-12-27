@@ -1,6 +1,11 @@
-import { BRIDGE_PREFIX, type FileMap } from '@atoms-demo/shared';
+import {
+  BRIDGE_PREFIX,
+  type DeployMode,
+  type DeploymentStatus,
+  type FileMap,
+} from '@atoms-demo/shared';
 import { SandpackPreview, SandpackProvider } from '@codesandbox/sandpack-react';
-import { ArrowUpRight, GitFork, Loader2 } from 'lucide-react';
+import { ArrowUpRight, GitFork, Loader2, PauseCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAppDataBridge } from '../lib/db-bridge';
@@ -17,6 +22,8 @@ interface SharedDeployment {
   projectId: string;
   projectName: string;
   versionNumber: number;
+  status: DeploymentStatus;
+  deployMode: DeployMode;
   files: FileMap;
 }
 
@@ -28,7 +35,9 @@ export function SharePage() {
   const [forking, setForking] = useState(false);
   const [bridgeReady, setBridgeReady] = useState(false);
 
-  useAppDataBridge(data?.projectId);
+  useAppDataBridge(
+    data?.deployMode === 'snapshot' && data?.status === 'live' ? data.projectId : undefined,
+  );
 
   useEffect(() => {
     function onMsg(e: MessageEvent) {
@@ -46,7 +55,12 @@ export function SharePage() {
     trpc.deployment.getBySlug
       .query({ slug })
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (!cancelled) {
+          setData(res);
+          if (res.status === 'live' && res.deployMode === 'container') {
+            window.location.replace(`/app/${encodeURIComponent(res.slug)}/`);
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : '未找到该分享应用');
@@ -57,7 +71,7 @@ export function SharePage() {
   }, [slug]);
 
   const sandpackFiles = useMemo(() => {
-    if (!data) return {};
+    if (!data || data.deployMode !== 'snapshot') return {};
     return buildSandpackFiles(data.files, data.projectId);
   }, [data]);
 
@@ -94,7 +108,46 @@ export function SharePage() {
     return (
       <div className="h-screen flex items-center justify-center gap-2.5 bg-white text-zinc-500 text-sm">
         <Loader2 className="w-4 h-4 animate-spin" />
-        <span>正在加载已发布应用快照...</span>
+        <span>正在加载已发布应用...</span>
+      </div>
+    );
+  }
+
+  if (data.status === 'paused') {
+    return (
+      <div
+        className="h-screen flex flex-col items-center justify-center p-6 bg-zinc-50 text-zinc-900"
+        data-testid="share-paused-page"
+      >
+        <div className="max-w-md w-full rounded-2xl border border-zinc-200 bg-white p-7 shadow-sm">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-800">
+            <PauseCircle className="w-3.5 h-3.5" />
+            <span>应用已暂停访问</span>
+          </div>
+          <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900">
+            该应用已被作者暂停访问
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+            「{data.projectName}」当前处于暂停状态。待作者在工作台恢复上线后即可重新访问。
+          </p>
+          <div className="mt-5 flex items-center gap-2">
+            <Link
+              to="/"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800"
+            >
+              返回 Atoms 工作台
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (data.deployMode === 'container') {
+    return (
+      <div className="h-screen flex items-center justify-center gap-2.5 bg-white text-zinc-500 text-sm">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        <span>正在跳转至独立全栈容器应用 /app/{data.slug}/ ...</span>
       </div>
     );
   }
@@ -128,6 +181,7 @@ export function SharePage() {
           </span>
 
           <button
+            type="button"
             onClick={() => void handleFork()}
             disabled={forking}
             data-testid="share-fork-btn"

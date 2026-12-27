@@ -27,10 +27,25 @@ const hostWorkspacesDir = process.env.SANDBOX_HOST_WORKSPACES_DIR?.trim()
   ? process.env.SANDBOX_HOST_WORKSPACES_DIR.trim()
   : workspacesDir;
 
-const memoryMb = parsePositiveInt(process.env.SANDBOX_MEMORY_MB, 256);
+const defaultDeploymentsDir = path.join(serverRoot, 'data', 'deployments');
+const deploymentsDir = process.env.DEPLOYMENTS_DIR?.trim()
+  ? path.resolve(process.env.DEPLOYMENTS_DIR.trim())
+  : defaultDeploymentsDir;
+
+const hostDeploymentsDir = process.env.HOST_DEPLOYMENTS_DIR?.trim()
+  ? process.env.HOST_DEPLOYMENTS_DIR.trim()
+  : deploymentsDir;
+
+const memoryMb = parsePositiveInt(process.env.SANDBOX_MEMORY_MB, 512);
 const memorySwapMb = Math.max(
   memoryMb,
   parsePositiveInt(process.env.SANDBOX_MEMORY_SWAP_MB, Math.round(memoryMb * 1.5)),
+);
+
+const prodMemoryMb = parsePositiveInt(process.env.PROD_SANDBOX_MEMORY_MB, 256);
+const prodMemorySwapMb = Math.max(
+  prodMemoryMb,
+  parsePositiveInt(process.env.PROD_SANDBOX_MEMORY_SWAP_MB, Math.round(prodMemoryMb * 1.5)),
 );
 
 export const sandboxConfig = {
@@ -39,17 +54,26 @@ export const sandboxConfig = {
   dockerNetwork: (process.env.SANDBOX_DOCKER_NETWORK ?? 'atoms-sandbox-net').trim(),
   workspacesDir,
   hostWorkspacesDir,
+  deploymentsDir,
+  hostDeploymentsDir,
   maxRunning: parsePositiveInt(process.env.SANDBOX_MAX_RUNNING, 2),
   memoryMb,
   memorySwapMb,
-  cpus: parsePositiveFloat(process.env.SANDBOX_CPUS, 0.5),
-  pidsLimit: parsePositiveInt(process.env.SANDBOX_PIDS_LIMIT, 64),
+  cpus: parsePositiveFloat(process.env.SANDBOX_CPUS, 1.0),
+  pidsLimit: parsePositiveInt(process.env.SANDBOX_PIDS_LIMIT, 128),
+  prodMemoryMb,
+  prodMemorySwapMb,
+  prodCpus: parsePositiveFloat(process.env.PROD_SANDBOX_CPUS, 0.5),
+  prodPidsLimit: parsePositiveInt(process.env.PROD_SANDBOX_PIDS_LIMIT, 64),
   idlePauseAfterSec: parsePositiveInt(process.env.SANDBOX_IDLE_PAUSE_SEC, 180),
   idleStopAfterSec: parsePositiveInt(process.env.SANDBOX_IDLE_STOP_SEC, 300),
   idleDestroyAfterSec: parsePositiveInt(process.env.SANDBOX_IDLE_DESTROY_SEC, 1800),
+  prodIdleStopAfterSec: parsePositiveInt(process.env.PROD_IDLE_STOP_SEC, 300),
   reaperIntervalMs: parsePositiveInt(process.env.SANDBOX_REAPER_INTERVAL_MS, 30_000),
   containerPort: 5173,
-  bootReadyTimeoutMs: parsePositiveInt(process.env.SANDBOX_BOOT_TIMEOUT_MS, 18_000),
+  prodContainerPort: 3000,
+  bootReadyTimeoutMs: parsePositiveInt(process.env.SANDBOX_BOOT_TIMEOUT_MS, 20_000),
+  prodBootReadyTimeoutMs: parsePositiveInt(process.env.PROD_SANDBOX_BOOT_TIMEOUT_MS, 15_000),
   runningInsideDocker: fs.existsSync('/.dockerenv'),
 } as const;
 
@@ -58,6 +82,14 @@ export function getSandboxResourceLimits(): SandboxResourceLimits {
     memoryMb: sandboxConfig.memoryMb,
     cpus: sandboxConfig.cpus,
     pidsLimit: sandboxConfig.pidsLimit,
+  };
+}
+
+export function getProdResourceLimits(): SandboxResourceLimits {
+  return {
+    memoryMb: sandboxConfig.prodMemoryMb,
+    cpus: sandboxConfig.prodCpus,
+    pidsLimit: sandboxConfig.prodPidsLimit,
   };
 }
 

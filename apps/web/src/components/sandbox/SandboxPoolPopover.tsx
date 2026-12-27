@@ -3,6 +3,7 @@ import {
   Box,
   Cpu,
   ExternalLink,
+  Globe,
   Loader2,
   Moon,
   Pause,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { trpc } from '../../lib/trpc';
+import { useWorkspaceStore } from '../../stores/workspace';
 
 interface SandboxPoolPopoverProps {
   currentProjectId?: string | null;
@@ -76,6 +78,7 @@ export function SandboxPoolPopover({
   onSelectProject,
   onPoolMutated,
 }: SandboxPoolPopoverProps) {
+  const systemConfig = useWorkspaceStore((s) => s.systemConfig);
   const [open, setOpen] = useState(false);
   const [pool, setPool] = useState<SandboxPoolSummary | null>(null);
   const [loading, setLoading] = useState(false);
@@ -94,7 +97,6 @@ export function SandboxPoolPopover({
     }
   }, []);
 
-  // Periodic lightweight count refresh + faster refresh while open
   useEffect(() => {
     void fetchPool(true);
     const interval = window.setInterval(() => void fetchPool(true), open ? 4000 : 15000);
@@ -119,8 +121,12 @@ export function SandboxPoolPopover({
     };
   }, [open]);
 
-  async function runAction(projectId: string, action: 'start' | 'pause' | 'stop' | 'destroy') {
-    setBusyMap((prev) => ({ ...prev, [projectId]: true }));
+  async function runDevAction(
+    itemKey: string,
+    projectId: string,
+    action: 'start' | 'pause' | 'stop' | 'destroy',
+  ) {
+    setBusyMap((prev) => ({ ...prev, [itemKey]: true }));
     try {
       if (action === 'start') await trpc.sandbox.start.mutate({ projectId });
       else if (action === 'pause') await trpc.sandbox.pause.mutate({ projectId });
@@ -129,12 +135,37 @@ export function SandboxPoolPopover({
       await fetchPool(true);
       onPoolMutated?.();
     } finally {
-      setBusyMap((prev) => ({ ...prev, [projectId]: false }));
+      setBusyMap((prev) => ({ ...prev, [itemKey]: false }));
+    }
+  }
+
+  async function runProdAction(
+    itemKey: string,
+    slug: string,
+    action: 'start' | 'stop' | 'destroy',
+  ) {
+    setBusyMap((prev) => ({ ...prev, [itemKey]: true }));
+    try {
+      if (action === 'start') await trpc.sandbox.prodStart.mutate({ slug });
+      else if (action === 'stop') await trpc.sandbox.prodStop.mutate({ slug });
+      else await trpc.sandbox.prodDestroy.mutate({ slug });
+      await fetchPool(true);
+      onPoolMutated?.();
+    } finally {
+      setBusyMap((prev) => ({ ...prev, [itemKey]: false }));
     }
   }
 
   const activeSlots = (pool?.runningCount ?? 0) + (pool?.pausedCount ?? 0);
-  const maxRunning = pool?.maxRunning ?? 2;
+  const maxRunning = pool?.maxRunning ?? systemConfig?.sandboxLimits.maxRunning ?? 2;
+  const limits = systemConfig?.sandboxLimits ?? {
+    memoryMb: 512,
+    cpus: 1,
+    pidsLimit: 128,
+    idlePauseAfterSec: 180,
+    idleStopAfterSec: 300,
+    idleDestroyAfterSec: 1800,
+  };
 
   return (
     <div ref={menuRef} className="relative">
@@ -146,7 +177,7 @@ export function SandboxPoolPopover({
           setOpen(next);
           if (next) void fetchPool(false);
         }}
-        title="查看全局 Docker 沙箱容器池与 LRU 资源治理状态"
+        title="查看全局 Docker 沙箱与线上发布容器池（共享 LRU 治理）"
         className="h-8 px-2.5 rounded-lg border flex items-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
         style={{
           backgroundColor: open ? 'var(--bg-hover)' : 'var(--bg-surface)',
@@ -178,7 +209,7 @@ export function SandboxPoolPopover({
       {open && (
         <div
           data-testid="sandbox-pool-popover"
-          className="absolute right-0 mt-1.5 w-[388px] max-w-[calc(100vw-24px)] rounded-xl border p-3 z-50"
+          className="absolute right-0 mt-1.5 w-[400px] max-w-[calc(100vw-24px)] rounded-xl border p-3 z-50"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-strong)',
@@ -219,7 +250,7 @@ export function SandboxPoolPopover({
                   </span>
                 </div>
                 <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  超出并发上限时按 LRU 自动休眠最久未用容器
+                  开发容器与线上发布容器共享配额 · LRU 自动休眠
                 </div>
               </div>
             </div>
@@ -248,9 +279,12 @@ export function SandboxPoolPopover({
           >
             <span className="inline-flex items-center gap-1">
               <Cpu className="w-3 h-3" style={{ color: 'var(--focus-ring)' }} />
-              0.5C · 256MB · 64 PIDs
+              {limits.cpus}C · {limits.memoryMb}MB · {limits.pidsLimit} PIDs
             </span>
-            <span style={{ color: 'var(--text-muted)' }}>3m暂停 · 5m休眠 · 30m回收</span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              {Math.round(limits.idlePauseAfterSec / 60)}m暂停 ·{' '}
+              {Math.round(limits.idleStopAfterSec / 60)}m休眠 · Scale-to-Zero
+            </span>
           </div>
 
           {/* Container List */}
@@ -265,25 +299,30 @@ export function SandboxPoolPopover({
               >
                 当前暂无已创建的 Docker 容器实例
                 <div className="mt-1 text-[11px] opacity-80">
-                  在启动台选择「云端容器」创建项目即可自动分配隔离容器
+                  在启动台选择「云端容器」创建项目或发布全栈应用即可分配隔离容器
                 </div>
               </div>
             ) : (
               pool.items.map((item: SandboxStateInfo) => {
+                const isProd = item.kind === 'prod';
+                const itemKey = isProd
+                  ? `prod:${item.slug ?? item.projectId}`
+                  : `dev:${item.projectId}`;
                 const meta = STATUS_META[item.status] ?? STATUS_META.stopped;
-                const isCurrent = item.projectId === currentProjectId;
-                const isBusy = Boolean(busyMap[item.projectId]);
+                const isCurrent = item.projectId === currentProjectId && !isProd;
+                const isBusy = Boolean(busyMap[itemKey]);
                 const memMb = item.stats?.memoryMb ?? 0;
                 const memLimit = item.stats?.memoryLimitMb ?? item.limits.memoryMb;
                 const memPct =
                   item.status === 'running' || item.status === 'paused'
                     ? Math.min(100, Math.round((memMb / Math.max(1, memLimit)) * 100))
                     : 0;
+                const isDeployPaused = isProd && item.deploymentStatus === 'paused';
 
                 return (
                   <div
-                    key={item.projectId}
-                    data-testid={`pool-item-${item.projectId}`}
+                    key={itemKey}
+                    data-testid={`pool-item-${isProd ? `prod-${item.slug}` : item.projectId}`}
                     className="rounded-xl border p-2.5 transition-colors"
                     style={{
                       backgroundColor: isCurrent ? 'var(--bg-subtle)' : 'var(--bg-canvas)',
@@ -301,7 +340,18 @@ export function SandboxPoolPopover({
                       >
                         <div className="flex items-center gap-1.5">
                           <span
-                            className="text-[12.5px] font-semibold truncate max-w-[180px] group-hover:underline"
+                            className="shrink-0 rounded px-1.5 py-px text-[9.5px] font-semibold"
+                            style={{
+                              backgroundColor: isProd
+                                ? 'var(--focus-soft)'
+                                : 'var(--status-success-bg)',
+                              color: isProd ? 'var(--focus-ring)' : 'var(--status-success)',
+                            }}
+                          >
+                            {isProd ? '线上' : '开发'}
+                          </span>
+                          <span
+                            className="text-[12.5px] font-semibold truncate max-w-[150px] group-hover:underline"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             {item.projectName || item.projectId.slice(0, 12)}
@@ -322,15 +372,15 @@ export function SandboxPoolPopover({
                       <span
                         className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                         style={{
-                          backgroundColor: meta.bg,
-                          color: meta.text,
+                          backgroundColor: isDeployPaused ? 'var(--status-warning-bg)' : meta.bg,
+                          color: isDeployPaused ? 'var(--status-warning)' : meta.text,
                         }}
                       >
                         <span
                           className="w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: meta.dotColor }}
+                          style={{ backgroundColor: isDeployPaused ? '#f59e0b' : meta.dotColor }}
                         />
-                        {meta.label}
+                        {isDeployPaused ? '作者暂停' : meta.label}
                       </span>
                     </div>
 
@@ -349,13 +399,73 @@ export function SandboxPoolPopover({
                             className="w-3.5 h-3.5 animate-spin"
                             style={{ color: 'var(--focus-ring)' }}
                           />
+                        ) : isProd && item.slug ? (
+                          <>
+                            {!isDeployPaused && (
+                              <a
+                                href={`/app/${item.slug}/`}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="打开线上访问链接"
+                                className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 hover:bg-[var(--bg-hover)]"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                <Globe className="w-2.5 h-2.5" />
+                                访问
+                              </a>
+                            )}
+                            {item.status === 'running' && (
+                              <button
+                                type="button"
+                                onClick={() => void runProdAction(itemKey, item.slug!, 'stop')}
+                                title="休眠发布容器（Scale-to-Zero 释放内存）"
+                                className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                <Moon className="w-2.5 h-2.5" />
+                                休眠
+                              </button>
+                            )}
+                            {item.status !== 'running' && !isDeployPaused && (
+                              <button
+                                type="button"
+                                onClick={() => void runProdAction(itemKey, item.slug!, 'start')}
+                                title="唤醒线上发布容器"
+                                className="px-1.5 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--accent-bg)',
+                                  color: 'var(--accent-fg)',
+                                }}
+                              >
+                                <Play className="w-2.5 h-2.5" />
+                                唤醒
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void runProdAction(itemKey, item.slug!, 'destroy')}
+                              title="移除发布容器实例（保留冻结产物，下次访问自动重建）"
+                              className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
+                              style={{ color: 'var(--status-danger)' }}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </>
                         ) : (
                           <>
                             {item.status === 'running' && (
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => void runAction(item.projectId, 'pause')}
+                                  onClick={() =>
+                                    void runDevAction(itemKey, item.projectId, 'pause')
+                                  }
                                   title="暂停容器（CPU 0%，毫秒唤醒）"
                                   className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                   style={{
@@ -368,7 +478,7 @@ export function SandboxPoolPopover({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => void runAction(item.projectId, 'stop')}
+                                  onClick={() => void runDevAction(itemKey, item.projectId, 'stop')}
                                   title="休眠容器（释放 100% 内存）"
                                   className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                   style={{
@@ -385,7 +495,9 @@ export function SandboxPoolPopover({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => void runAction(item.projectId, 'start')}
+                                  onClick={() =>
+                                    void runDevAction(itemKey, item.projectId, 'start')
+                                  }
                                   title="瞬时恢复"
                                   className="px-1.5 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
                                   style={{
@@ -398,7 +510,7 @@ export function SandboxPoolPopover({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => void runAction(item.projectId, 'stop')}
+                                  onClick={() => void runDevAction(itemKey, item.projectId, 'stop')}
                                   title="深度休眠（释放内存）"
                                   className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                   style={{
@@ -416,7 +528,7 @@ export function SandboxPoolPopover({
                               item.status === 'error') && (
                               <button
                                 type="button"
-                                onClick={() => void runAction(item.projectId, 'start')}
+                                onClick={() => void runDevAction(itemKey, item.projectId, 'start')}
                                 title="唤醒容器"
                                 className="px-1.5 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
                                 style={{
@@ -430,7 +542,7 @@ export function SandboxPoolPopover({
                             )}
                             <button
                               type="button"
-                              onClick={() => void runAction(item.projectId, 'destroy')}
+                              onClick={() => void runDevAction(itemKey, item.projectId, 'destroy')}
                               title="销毁容器实例（保留项目源码与数据库）"
                               className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
                               style={{ color: 'var(--status-danger)' }}

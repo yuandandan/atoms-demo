@@ -486,6 +486,276 @@ export function createStarterFiles(): FileMap {
 }
 
 // ============================================================
+// Full-Stack Container Mode Starter Template (Hono + SQLite)
+// ============================================================
+
+export const CONTAINER_STARTER_PACKAGE_JSON = JSON.stringify(
+  {
+    name: 'atoms-fullstack-app',
+    version: '1.0.0',
+    private: true,
+    type: 'module',
+    scripts: {
+      dev: 'vite --host 0.0.0.0 --port 5173 --strictPort',
+      typecheck: 'tsc --noEmit',
+      build: 'vite build',
+    },
+    dependencies: {
+      '@hono/node-server': '^1.14.0',
+      hono: '^4.7.4',
+      'lucide-react': '^0.468.0',
+      react: '^18.3.1',
+      'react-dom': '^18.3.1',
+      zod: '^3.24.2',
+    },
+  },
+  null,
+  2,
+);
+
+export const CONTAINER_STARTER_API_CLIENT = `// Protected Atoms Full-Stack API Client — do not edit manually.
+// Automatically adapts request prefix across dev (/sandbox/:id) and prod (/app/:slug).
+
+export function getApiBasePrefix(): string {
+  if (typeof window === 'undefined') return '';
+  const pathname = window.location.pathname || '';
+  const sandboxMatch = pathname.match(/^\\/sandbox\\/([^/]+)/);
+  if (sandboxMatch) return \`/sandbox/\${sandboxMatch[1]}\`;
+  const appMatch = pathname.match(/^\\/app\\/([^/]+)/);
+  if (appMatch) return \`/app/\${appMatch[1]}\`;
+  return '';
+}
+
+export function apiUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : \`/\${path}\`;
+  return \`\${getApiBasePrefix()}\${normalized}\`;
+}
+
+export async function apiFetch<T = unknown>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const resp = await fetch(apiUrl(path), { ...init, headers });
+  const text = await resp.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+  if (!resp.ok) {
+    const message =
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : \`Request failed (HTTP \${resp.status})\`;
+    throw new Error(message);
+  }
+  return payload as T;
+}
+`;
+
+export const CONTAINER_STARTER_SERVER_DB = `import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const dataDir = path.resolve(process.cwd(), 'data');
+fs.mkdirSync(dataDir, { recursive: true });
+
+export const dbPath = path.join(dataDir, 'app.db');
+export const db = new DatabaseSync(dbPath);
+
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+export default db;
+`;
+
+export const CONTAINER_STARTER_SERVER_RUNTIME = `// Protected Atoms Full-Stack Server Runtime — do not edit manually.
+// Dev mode listens on 127.0.0.1:3000; prod mode listens on 0.0.0.0:3000 and serves dist/ static files.
+import fs from 'node:fs';
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import type { Hono } from 'hono';
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+export function startServer(app: Hono): void {
+  const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
+  const staticDirRaw = (process.env.SERVE_STATIC_DIR || '').trim();
+  const host = process.env.HOST || (staticDirRaw ? '0.0.0.0' : '127.0.0.1');
+
+  if (staticDirRaw) {
+    const staticDir = path.resolve(staticDirRaw);
+    const indexHtmlPath = path.join(staticDir, 'index.html');
+
+    app.get('*', (c, next) => {
+      const reqPath = c.req.path;
+      if (reqPath === '/api' || reqPath.startsWith('/api/')) {
+        return next();
+      }
+
+      const safeRel = path.normalize(reqPath).replace(/^(\\.\\.(\\/|\\\\|$))+/, '');
+      const candidate = path.join(staticDir, safeRel === '/' ? 'index.html' : safeRel);
+
+      if (
+        candidate.startsWith(staticDir) &&
+        fs.existsSync(candidate) &&
+        fs.statSync(candidate).isFile()
+      ) {
+        const ext = path.extname(candidate).toLowerCase();
+        const mime = MIME_TYPES[ext] || 'application/octet-stream';
+        const isAsset = candidate.includes(\`\${path.sep}assets\${path.sep}\`);
+        const buf = fs.readFileSync(candidate);
+        return c.body(new Uint8Array(buf), 200, {
+          'Content-Type': mime,
+          'Cache-Control': isAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache, must-revalidate',
+        });
+      }
+
+      if (reqPath.startsWith('/assets/')) {
+        return c.text('Not Found', 404);
+      }
+
+      if (fs.existsSync(indexHtmlPath)) {
+        const html = fs.readFileSync(indexHtmlPath, 'utf8');
+        return c.html(html, 200, {
+          'Cache-Control': 'no-cache, must-revalidate',
+        });
+      }
+
+      return c.text('Frontend build not found', 404);
+    });
+  }
+
+  serve({ fetch: app.fetch, port, hostname: host }, (info) => {
+    console.log(
+      \`[server] Hono listening on http://\${host}:\${info.port}\${staticDirRaw ? \` (static: \${staticDirRaw})\` : ''}\`,
+    );
+  });
+}
+`;
+
+export const CONTAINER_STARTER_SERVER_INDEX = `import { Hono } from 'hono';
+import { db } from './db';
+import { startServer } from './runtime';
+
+export const app = new Hono();
+
+app.get('/api/health', (c) => {
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+    .all() as Array<{ name: string }>;
+  return c.json({
+    ok: true,
+    engine: 'hono+node-sqlite',
+    tables: tables.map((t) => t.name),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Add custom /api/* routes above startServer(app)
+startServer(app);
+`;
+
+export const CONTAINER_STARTER_APP_TSX = `import React, { useEffect, useState } from 'react';
+import { Layers, Server, Database, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { apiFetch } from './lib/api';
+
+export default function App() {
+  const [health, setHealth] = useState<{ ok: boolean; engine?: string } | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ ok: boolean; engine?: string }>('/api/health')
+      .then(setHealth)
+      .catch(() => setHealth({ ok: false }));
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-zinc-50 text-zinc-900 flex items-center justify-center p-6">
+      <div className="max-w-lg w-full bg-white border border-zinc-200 rounded-2xl p-8 shadow-sm">
+        <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center mb-5">
+          <Layers className="w-5 h-5" />
+        </div>
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
+          全栈容器工作区已就绪
+        </h1>
+        <p className="mt-2 text-sm text-zinc-500 leading-relaxed">
+          在左侧对话框输入你想构建的应用，Planner 与 Engineer 将为你编写 React 前端、Hono 独立后端 API 与项目独立 SQLite 数据库。
+        </p>
+        <div className="mt-6 grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3.5">
+            <Server className="w-4 h-4 text-zinc-700 mb-2" />
+            <div className="text-xs font-medium text-zinc-900">Hono 独立后端</div>
+            <div className="text-xs text-zinc-500 mt-0.5">server/index.ts 热重载 API</div>
+          </div>
+          <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3.5">
+            <Database className="w-4 h-4 text-zinc-700 mb-2" />
+            <div className="text-xs font-medium text-zinc-900">独立 SQLite 数据库</div>
+            <div className="text-xs text-zinc-500 mt-0.5">Node 22 原生 data/app.db</div>
+          </div>
+        </div>
+        <div className="mt-6 pt-4 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            {health?.ok ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="text-emerald-700 font-medium">API Online · {health.engine}</span>
+              </>
+            ) : (
+              <span>Template · fullstack-container</span>
+            )}
+          </span>
+          <span className="inline-flex items-center gap-1 text-zinc-600 font-medium">
+            等待首个指令 <ArrowRight className="w-3.5 h-3.5" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+`;
+
+export function createContainerStarterFiles(): FileMap {
+  return {
+    'package.json': CONTAINER_STARTER_PACKAGE_JSON,
+    'public/index.html': STARTER_INDEX_HTML,
+    'src/index.css': STARTER_INDEX_CSS,
+    'src/main.tsx': STARTER_MAIN_TSX,
+    'src/lib/db.ts': STARTER_DB_SDK,
+    'src/lib/api.ts': CONTAINER_STARTER_API_CLIENT,
+    'src/lib/preview-bridge.ts': STARTER_PREVIEW_BRIDGE,
+    'server/db.ts': CONTAINER_STARTER_SERVER_DB,
+    'server/runtime.ts': CONTAINER_STARTER_SERVER_RUNTIME,
+    'server/index.ts': CONTAINER_STARTER_SERVER_INDEX,
+    'src/App.tsx': CONTAINER_STARTER_APP_TSX,
+  };
+}
+
+// ============================================================
 // Example Project 1: Kōhī 精品咖啡馆预约与手冲菜单
 // ============================================================
 

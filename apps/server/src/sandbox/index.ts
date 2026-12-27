@@ -2,7 +2,12 @@ import type { SandboxMode } from '@atoms-demo/shared';
 import { DockerSandboxProvider } from './docker-provider.js';
 import { BrowserSandboxProvider, type SandboxProvider } from './provider.js';
 
-export { getSandboxPolicyLimits, getSandboxResourceLimits, sandboxConfig } from './config.js';
+export {
+  getProdResourceLimits,
+  getSandboxPolicyLimits,
+  getSandboxResourceLimits,
+  sandboxConfig,
+} from './config.js';
 export type { SandboxEndpoint, SandboxExecResult, SandboxProvider } from './provider.js';
 
 class SandboxManager {

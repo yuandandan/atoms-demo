@@ -77,6 +77,8 @@ model Deployment {
   slug          String   @unique
   versionNumber Int      @map("version_number")
   filesJson     String   @map("files_json")
+  status        String   @default("live")
+  deployMode    String   @default("snapshot") @map("deploy_mode")
   publishedAt   DateTime @default(now()) @map("published_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 

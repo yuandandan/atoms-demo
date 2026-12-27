@@ -484,7 +484,7 @@ export class DockerClient {
   async execCommand(
     idOrName: string,
     cmd: string[],
-    options?: { timeoutMs?: number; maxOutputBytes?: number },
+    options?: { timeoutMs?: number; maxOutputBytes?: number; extraEnv?: string[] },
   ): Promise<DockerExecResult> {
     const timeoutMs = options?.timeoutMs ?? 30_000;
     const maxOutputBytes = options?.maxOutputBytes ?? 4096;
@@ -499,8 +499,9 @@ export class DockerClient {
         WorkingDir: '/workspace',
         Env: [
           'PATH=/opt/sandbox-deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-          'NODE_OPTIONS=--max-old-space-size=160',
+          'NODE_OPTIONS=--max-old-space-size=256',
           'CI=true',
+          ...(options?.extraEnv ?? []),
         ],
         Cmd: cmd,
       },

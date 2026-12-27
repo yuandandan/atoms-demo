@@ -1,6 +1,8 @@
+import type { SandboxMode } from '@atoms-demo/shared';
 import {
   Database,
   FolderPlus,
+  HardDrive,
   Loader2,
   Plus,
   RefreshCw,
@@ -25,8 +27,21 @@ interface RecordRow {
   updatedAt: string;
 }
 
+interface SqliteTableSummary {
+  name: string;
+  count: number;
+}
+
+interface SqliteRowItem {
+  rowId: number | null;
+  values: Record<string, unknown>;
+}
+
+type ActiveTarget = { source: 'sqlite'; name: string } | { source: 'cloud'; name: string } | null;
+
 interface DatabasePaneProps {
   projectId: string;
+  sandboxMode?: SandboxMode;
   onRecordsChanged: () => void;
 }
 
@@ -37,44 +52,106 @@ function formatCellValue(value: unknown): string {
   return String(value);
 }
 
-export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps) {
+export function DatabasePane({
+  projectId,
+  sandboxMode = 'browser',
+  onRecordsChanged,
+}: DatabasePaneProps) {
+  const isContainerProject = sandboxMode === 'container';
+
   const [collections, setCollections] = useState<CollectionSummary[]>([]);
-  const [activeCollection, setActiveCollection] = useState<string | null>(null);
-  const [records, setRecords] = useState<RecordRow[]>([]);
+  const [sqliteTables, setSqliteTables] = useState<SqliteTableSummary[]>([]);
+  const [sqliteExists, setSqliteExists] = useState(false);
+
+  const [activeTarget, setActiveTarget] = useState<ActiveTarget>(null);
+
+  const [cloudRecords, setCloudRecords] = useState<RecordRow[]>([]);
+  const [sqliteColumns, setSqliteColumns] = useState<string[]>([]);
+  const [sqliteRows, setSqliteRows] = useState<SqliteRowItem[]>([]);
+  const [sqliteHasRowId, setSqliteHasRowId] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
-  // Create Record Modal
+  // Create Cloud Record Modal
   const [showAddModal, setShowAddModal] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [jsonDraft, setJsonDraft] = useState('{\n  "title": "示例记录",\n  "status": "active"\n}');
   const [addError, setAddError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadSummary = useCallback(async () => {
+  const loadSummaries = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await trpc.appData.summary.query({ projectId });
-      setCollections(res.collections);
-      setActiveCollection((prev) => {
-        if (prev && res.collections.some((c) => c.name === prev)) return prev;
-        return res.collections[0]?.name ?? null;
+      const [cloudRes, sqliteRes] = await Promise.all([
+        trpc.appData.summary.query({ projectId }),
+        isContainerProject
+          ? trpc.appData.sqliteSummary.query({ projectId }).catch(() => ({
+              supported: true,
+              exists: false,
+              dbFile: 'data/app.db',
+              tables: [] as SqliteTableSummary[],
+              totalRows: 0,
+            }))
+          : Promise.resolve({
+              supported: false,
+              exists: false,
+              dbFile: 'data/app.db',
+              tables: [] as SqliteTableSummary[],
+              totalRows: 0,
+            }),
+      ]);
+
+      setCollections(cloudRes.collections);
+      setSqliteTables(sqliteRes.tables);
+      setSqliteExists(sqliteRes.exists);
+
+      setActiveTarget((prev) => {
+        if (prev?.source === 'sqlite' && sqliteRes.tables.some((t) => t.name === prev.name)) {
+          return prev;
+        }
+        if (prev?.source === 'cloud' && cloudRes.collections.some((c) => c.name === prev.name)) {
+          return prev;
+        }
+        if (sqliteRes.tables.length > 0) {
+          return { source: 'sqlite', name: sqliteRes.tables[0]!.name };
+        }
+        if (cloudRes.collections.length > 0) {
+          return { source: 'cloud', name: cloudRes.collections[0]!.name };
+        }
+        return null;
       });
     } finally {
       setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, isContainerProject]);
 
-  const loadRecords = useCallback(
-    async (col: string | null) => {
-      if (!col) {
-        setRecords([]);
+  const loadActiveData = useCallback(
+    async (target: ActiveTarget) => {
+      if (!target) {
+        setCloudRecords([]);
+        setSqliteColumns([]);
+        setSqliteRows([]);
         return;
       }
       setLoading(true);
       try {
-        const rows = await trpc.appData.list.query({ projectId, collection: col });
-        setRecords(rows);
+        if (target.source === 'sqlite') {
+          const res = await trpc.appData.sqliteTableRows.query({
+            projectId,
+            table: target.name,
+          });
+          setSqliteColumns(res.columns);
+          setSqliteRows(res.rows);
+          setSqliteHasRowId(res.hasRowId);
+        } else {
+          const rows = await trpc.appData.list.query({ projectId, collection: target.name });
+          setCloudRecords(rows);
+        }
+      } catch {
+        setCloudRecords([]);
+        setSqliteColumns([]);
+        setSqliteRows([]);
       } finally {
         setLoading(false);
       }
@@ -83,36 +160,44 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
   );
 
   useEffect(() => {
-    void loadSummary();
-  }, [loadSummary]);
+    setActiveTarget(null);
+    void loadSummaries();
+  }, [loadSummaries]);
 
   useEffect(() => {
-    void loadRecords(activeCollection);
-  }, [activeCollection, loadRecords]);
+    void loadActiveData(activeTarget);
+  }, [activeTarget, loadActiveData]);
 
-  // Dynamically derive columns from JSON keys across records
-  const columns = useMemo(() => {
+  // Dynamically derive columns for Atoms Cloud collections
+  const cloudColumns = useMemo(() => {
     const keySet = new Set<string>();
-    for (const row of records) {
+    for (const row of cloudRecords) {
       for (const k of Object.keys(row.data)) {
         keySet.add(k);
       }
     }
     return Array.from(keySet);
-  }, [records]);
+  }, [cloudRecords]);
 
-  const filteredRecords = useMemo(() => {
+  const filteredCloudRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter(
+    if (!q) return cloudRecords;
+    return cloudRecords.filter(
       (r) => r.id.toLowerCase().includes(q) || JSON.stringify(r.data).toLowerCase().includes(q),
     );
-  }, [records, search]);
+  }, [cloudRecords, search]);
+
+  const filteredSqliteRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return sqliteRows;
+    return sqliteRows.filter((r) => JSON.stringify(r.values).toLowerCase().includes(q));
+  }, [sqliteRows, search]);
 
   async function handleAddRecord(e: React.FormEvent) {
     e.preventDefault();
     setAddError(null);
-    const targetCol = (newCollectionName.trim() || activeCollection || '').trim();
+    const fallbackCol = activeTarget?.source === 'cloud' ? activeTarget.name : '';
+    const targetCol = (newCollectionName.trim() || fallbackCol).trim();
     if (!targetCol || !/^[a-zA-Z][a-zA-Z0-9_-]{0,48}$/.test(targetCol)) {
       setAddError('集合名称需以字母开头，仅支持字母、数字、下划线与连字符。');
       return;
@@ -139,9 +224,10 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
       });
       setShowAddModal(false);
       setNewCollectionName('');
-      await loadSummary();
-      setActiveCollection(targetCol);
-      await loadRecords(targetCol);
+      await loadSummaries();
+      const next: ActiveTarget = { source: 'cloud', name: targetCol };
+      setActiveTarget(next);
+      await loadActiveData(next);
       onRecordsChanged();
     } catch (err) {
       setAddError(err instanceof Error ? err.message : '创建记录失败');
@@ -150,21 +236,36 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
     }
   }
 
-  async function handleDeleteRow(id: string) {
+  async function handleDeleteCloudRow(id: string) {
     await trpc.appData.remove.mutate({ projectId, id });
-    await loadSummary();
-    await loadRecords(activeCollection);
+    await loadSummaries();
+    await loadActiveData(activeTarget);
+    onRecordsChanged();
+  }
+
+  async function handleDeleteSqliteRow(rowId: number | null) {
+    if (!activeTarget || activeTarget.source !== 'sqlite' || !rowId) return;
+    await trpc.appData.sqliteDeleteRow.mutate({
+      projectId,
+      table: activeTarget.name,
+      rowId,
+    });
+    await loadSummaries();
+    await loadActiveData(activeTarget);
     onRecordsChanged();
   }
 
   async function handleClearCollection() {
-    if (!activeCollection) return;
-    if (!window.confirm(`确定清空集合「${activeCollection}」中的全部记录吗？`)) return;
-    await trpc.appData.clearCollection.mutate({ projectId, collection: activeCollection });
-    await loadSummary();
-    await loadRecords(activeCollection);
+    if (!activeTarget || activeTarget.source !== 'cloud') return;
+    if (!window.confirm(`确定清空集合「${activeTarget.name}」中的全部记录吗？`)) return;
+    await trpc.appData.clearCollection.mutate({ projectId, collection: activeTarget.name });
+    await loadSummaries();
+    await loadActiveData(activeTarget);
     onRecordsChanged();
   }
+
+  const isSqliteActive = activeTarget?.source === 'sqlite';
+  const rowCount = isSqliteActive ? filteredSqliteRows.length : filteredCloudRecords.length;
 
   return (
     <div
@@ -172,82 +273,171 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
       style={{ backgroundColor: 'var(--bg-surface)' }}
       data-testid="database-pane"
     >
-      {/* Left Collection Sidebar */}
+      {/* Left Sidebar: Project SQLite + Atoms Cloud Collections */}
       <aside
-        className="w-56 shrink-0 border-r flex flex-col min-h-0"
+        className="w-60 shrink-0 border-r flex flex-col min-h-0"
         style={{
           backgroundColor: 'var(--bg-canvas)',
           borderColor: 'var(--border-subtle)',
         }}
       >
         <div
-          className="h-10 px-3 border-b flex items-center justify-between shrink-0"
+          className="flex-1 overflow-y-auto divide-y"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <span
-            className="text-[11px] font-semibold uppercase tracking-wider"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Collections
-          </span>
-          <button
-            onClick={() => {
-              setNewCollectionName('');
-              setAddError(null);
-              setShowAddModal(true);
-            }}
-            title="新建集合并插入记录"
-            className="p-1 rounded hover:bg-black/5 cursor-pointer"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-          {collections.length === 0 ? (
-            <div
-              className="px-2.5 py-6 text-center text-[12px]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              暂无数据集合
-            </div>
-          ) : (
-            collections.map((col) => {
-              const active = col.name === activeCollection;
-              return (
-                <button
-                  key={col.name}
-                  onClick={() => setActiveCollection(col.name)}
-                  data-testid={`collection-item-${col.name}`}
-                  className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer"
+          {/* Section 1: Dedicated Project SQLite (Container Mode) */}
+          {isContainerProject && (
+            <div className="pb-2">
+              <div
+                className="h-10 px-3 border-b flex items-center justify-between shrink-0"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <span
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <HardDrive className="w-3.5 h-3.5" style={{ color: 'var(--status-success)' }} />
+                  <span>项目 SQLite (app.db)</span>
+                </span>
+                <span
+                  className="rounded px-1.5 py-px font-mono text-[10px]"
                   style={{
-                    backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
-                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontWeight: active ? 600 : 400,
+                    backgroundColor: 'var(--status-success-bg)',
+                    color: 'var(--status-success)',
                   }}
                 >
-                  <span className="flex items-center gap-2 min-w-0 font-mono text-[12px]">
-                    <Table2
-                      className="w-3.5 h-3.5 shrink-0"
-                      style={{ color: active ? 'var(--focus-ring)' : 'var(--text-muted)' }}
-                    />
-                    <span className="truncate">{col.name}</span>
-                  </span>
-                  <span
-                    className="rounded-full px-1.5 py-px text-[10.5px] font-mono tabular-nums"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-muted)',
-                      border: '1px solid var(--border-subtle)',
-                    }}
+                  独立库
+                </span>
+              </div>
+
+              <div className="p-1.5 space-y-0.5" data-testid="sqlite-tables-section">
+                {sqliteTables.length === 0 ? (
+                  <div
+                    className="px-2.5 py-4 text-center text-[11.5px] leading-relaxed"
+                    style={{ color: 'var(--text-muted)' }}
                   >
-                    {col.count}
-                  </span>
-                </button>
-              );
-            })
+                    {sqliteExists
+                      ? 'app.db 已创建，暂未建表'
+                      : '后端通过 server/db.ts 建表后将在此实时展示'}
+                  </div>
+                ) : (
+                  sqliteTables.map((tbl) => {
+                    const active =
+                      activeTarget?.source === 'sqlite' && activeTarget.name === tbl.name;
+                    return (
+                      <button
+                        key={tbl.name}
+                        type="button"
+                        onClick={() => setActiveTarget({ source: 'sqlite', name: tbl.name })}
+                        data-testid={`sqlite-table-item-${tbl.name}`}
+                        className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer"
+                        style={{
+                          backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
+                          color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          fontWeight: active ? 600 : 400,
+                        }}
+                      >
+                        <span className="flex items-center gap-2 min-w-0 font-mono text-[12px]">
+                          <Table2
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{
+                              color: active ? 'var(--status-success)' : 'var(--text-muted)',
+                            }}
+                          />
+                          <span className="truncate">{tbl.name}</span>
+                        </span>
+                        <span
+                          className="rounded-full px-1.5 py-px text-[10.5px] font-mono tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--text-muted)',
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          {tbl.count}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           )}
+
+          {/* Section 2: Atoms Cloud Collections (app_records) */}
+          <div>
+            <div
+              className="h-10 px-3 border-b flex items-center justify-between shrink-0"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <span
+                className="text-[11px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Atoms Cloud 集合
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewCollectionName('');
+                  setAddError(null);
+                  setShowAddModal(true);
+                }}
+                title="新建 Atoms Cloud 集合并插入记录"
+                className="p-1 rounded hover:bg-black/5 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-1.5 space-y-0.5" data-testid="cloud-collections-section">
+              {collections.length === 0 ? (
+                <div
+                  className="px-2.5 py-5 text-center text-[11.5px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  暂无云端集合
+                </div>
+              ) : (
+                collections.map((col) => {
+                  const active = activeTarget?.source === 'cloud' && activeTarget.name === col.name;
+                  return (
+                    <button
+                      key={col.name}
+                      type="button"
+                      onClick={() => setActiveTarget({ source: 'cloud', name: col.name })}
+                      data-testid={`collection-item-${col.name}`}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        fontWeight: active ? 600 : 400,
+                      }}
+                    >
+                      <span className="flex items-center gap-2 min-w-0 font-mono text-[12px]">
+                        <Table2
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: active ? 'var(--focus-ring)' : 'var(--text-muted)' }}
+                        />
+                        <span className="truncate">{col.name}</span>
+                      </span>
+                      <span
+                        className="rounded-full px-1.5 py-px text-[10.5px] font-mono tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-muted)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        {col.count}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -260,19 +450,36 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span
               className="font-mono text-[12.5px] font-semibold truncate"
               style={{ color: 'var(--text-primary)' }}
             >
-              {activeCollection ? `atoms_cloud.${activeCollection}` : 'Atoms Cloud DB'}
+              {activeTarget
+                ? activeTarget.source === 'sqlite'
+                  ? `app.db.${activeTarget.name}`
+                  : `atoms_cloud.${activeTarget.name}`
+                : isContainerProject
+                  ? 'SQLite / Atoms Cloud DB'
+                  : 'Atoms Cloud DB'}
             </span>
-            {activeCollection && (
+            {activeTarget && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-mono font-medium"
+                style={{
+                  backgroundColor: isSqliteActive ? 'var(--status-success-bg)' : 'var(--bg-subtle)',
+                  color: isSqliteActive ? 'var(--status-success)' : 'var(--text-secondary)',
+                }}
+              >
+                {isSqliteActive ? 'SQLite' : 'Cloud'}
+              </span>
+            )}
+            {activeTarget && (
               <span
                 className="text-[11px] font-mono tabular-nums"
                 style={{ color: 'var(--text-muted)' }}
               >
-                {filteredRecords.length} rows
+                {rowCount} rows
               </span>
             )}
           </div>
@@ -297,11 +504,13 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                void loadSummary();
-                void loadRecords(activeCollection);
+                void loadSummaries();
+                void loadActiveData(activeTarget);
               }}
               title="刷新数据"
+              data-testid="database-refresh-btn"
               className="h-7 w-7 rounded-md border flex items-center justify-center cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
@@ -312,25 +521,29 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
 
-            <button
-              onClick={() => {
-                setNewCollectionName(activeCollection || '');
-                setAddError(null);
-                setShowAddModal(true);
-              }}
-              data-testid="add-record-btn"
-              className="h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-              style={{
-                backgroundColor: 'var(--accent-bg)',
-                color: 'var(--accent-fg)',
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>新增记录</span>
-            </button>
-
-            {activeCollection && records.length > 0 && (
+            {!isSqliteActive && (
               <button
+                type="button"
+                onClick={() => {
+                  setNewCollectionName(activeTarget?.source === 'cloud' ? activeTarget.name : '');
+                  setAddError(null);
+                  setShowAddModal(true);
+                }}
+                data-testid="add-record-btn"
+                className="h-7 px-2.5 rounded-md text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--accent-bg)',
+                  color: 'var(--accent-fg)',
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>新增记录</span>
+              </button>
+            )}
+
+            {activeTarget?.source === 'cloud' && cloudRecords.length > 0 && (
+              <button
+                type="button"
                 onClick={() => void handleClearCollection()}
                 title="清空当前集合"
                 className="h-7 px-2 rounded-md border text-[11.5px] inline-flex items-center gap-1 cursor-pointer"
@@ -349,7 +562,7 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
 
         {/* Table Body */}
         <div className="flex-1 overflow-auto">
-          {!activeCollection || filteredRecords.length === 0 ? (
+          {!activeTarget || rowCount === 0 ? (
             <div className="h-full flex flex-col items-center justify-center p-8 text-center">
               <div
                 className="w-11 h-11 rounded-2xl border flex items-center justify-center mb-3"
@@ -362,19 +575,108 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
                 <Database className="w-5 h-5" />
               </div>
               <h3 className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {activeCollection
-                  ? `集合 ${activeCollection} 暂无匹配数据`
-                  : '当前项目尚未产生云端业务数据'}
+                {activeTarget
+                  ? `${isSqliteActive ? '数据表' : '集合'} ${activeTarget.name} 暂无匹配数据`
+                  : '当前项目尚未产生业务数据'}
               </h3>
               <p
                 className="mt-1.5 text-[12.5px] max-w-md leading-relaxed"
                 style={{ color: 'var(--text-muted)' }}
               >
-                生成的应用调用预置 SDK{' '}
-                <code className="font-mono">db.create(collection, data)</code>{' '}
-                写入的任何业务记录都会实时同步在此展示，你也可以点击右上角「新增记录」手动注入测试数据。
+                {isContainerProject ? (
+                  <>
+                    后端通过 <code className="font-mono">server/db.ts</code> 写入独立{' '}
+                    <code className="font-mono">data/app.db</code> SQLite 的表和记录，以及前端调用{' '}
+                    <code className="font-mono">db.create()</code>{' '}
+                    的云端集合，都会在此实时可视化展示。
+                  </>
+                ) : (
+                  <>
+                    生成的应用调用预置 SDK{' '}
+                    <code className="font-mono">db.create(collection, data)</code>{' '}
+                    写入的任何业务记录都会实时同步在此展示，你也可以点击右上角「新增记录」手动注入测试数据。
+                  </>
+                )}
               </p>
             </div>
+          ) : isSqliteActive ? (
+            <table
+              className="w-full border-collapse text-left text-[12px]"
+              data-testid="sqlite-data-table"
+            >
+              <thead>
+                <tr
+                  className="border-b sticky top-0 z-10"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  {sqliteColumns.map((col) => (
+                    <th
+                      key={col}
+                      className="py-2 px-3 font-mono text-[11px] font-medium whitespace-nowrap"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {col}
+                    </th>
+                  ))}
+                  {sqliteHasRowId && <th className="py-2 px-3 w-12" />}
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {filteredSqliteRows.map((row, idx) => (
+                  <tr key={row.rowId ?? idx} className="transition-colors hover:bg-black/[0.02]">
+                    {sqliteColumns.map((col) => {
+                      const rawVal = row.values[col];
+                      const formatted = formatCellValue(rawVal);
+                      const isStatus = col === 'status' && typeof rawVal === 'string';
+                      return (
+                        <td
+                          key={col}
+                          className="py-2.5 px-3 max-w-[220px] truncate whitespace-nowrap"
+                          style={{ color: 'var(--text-primary)' }}
+                          title={formatted}
+                        >
+                          {isStatus ? (
+                            <span
+                              className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-mono"
+                              style={{
+                                backgroundColor: 'var(--bg-subtle)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {formatted}
+                            </span>
+                          ) : (
+                            formatted
+                          )}
+                        </td>
+                      );
+                    })}
+                    {sqliteHasRowId && (
+                      <td
+                        className="py-2.5 px-3 text-right sticky right-0"
+                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                      >
+                        {row.rowId !== null && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteSqliteRow(row.rowId)}
+                            title="删除该 SQLite 行"
+                            className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
+                            style={{ color: 'var(--status-danger)' }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           ) : (
             <table className="w-full border-collapse text-left text-[12px]">
               <thead>
@@ -391,7 +693,7 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
                   >
                     id
                   </th>
-                  {columns.map((col) => (
+                  {cloudColumns.map((col) => (
                     <th
                       key={col}
                       className="py-2 px-3 font-mono text-[11px] font-medium whitespace-nowrap"
@@ -410,7 +712,7 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {filteredRecords.map((row) => (
+                {filteredCloudRecords.map((row) => (
                   <tr key={row.id} className="transition-colors hover:bg-black/[0.02]">
                     <td
                       className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap tabular-nums"
@@ -418,7 +720,7 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
                     >
                       {row.id.slice(0, 8)}
                     </td>
-                    {columns.map((col) => {
+                    {cloudColumns.map((col) => {
                       const rawVal = row.data[col];
                       const formatted = formatCellValue(rawVal);
                       const isStatus = col === 'status' && typeof rawVal === 'string';
@@ -462,7 +764,8 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
                       style={{ backgroundColor: 'var(--bg-surface)' }}
                     >
                       <button
-                        onClick={() => void handleDeleteRow(row.id)}
+                        type="button"
+                        onClick={() => void handleDeleteCloudRow(row.id)}
                         title="删除记录"
                         className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
                         style={{ color: 'var(--status-danger)' }}
@@ -478,7 +781,7 @@ export function DatabasePane({ projectId, onRecordsChanged }: DatabasePaneProps)
         </div>
       </div>
 
-      {/* Add Record Modal */}
+      {/* Add Record Modal (Atoms Cloud) */}
       {showAddModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"

@@ -12,6 +12,7 @@ import { prisma } from './db.js';
 import { logError, logInfo, requestLogger } from './middleware/logger.js';
 import { appRouter } from './routers/index.js';
 import { appDataRoutes } from './routes/app-data.js';
+import { appProxyRoutes } from './routes/app-proxy.js';
 import { chatRoutes } from './routes/chat.js';
 import { attachSandboxUpgradeHandler, sandboxProxyRoutes } from './routes/sandbox-proxy.js';
 import { uploadRoutes } from './routes/uploads.js';
@@ -81,6 +82,7 @@ app.route('/api/app-data', appDataRoutes);
 app.route('/api/chat', chatRoutes);
 app.route('/api/uploads', uploadRoutes);
 app.route('/sandbox', sandboxProxyRoutes);
+app.route('/app', appProxyRoutes);
 
 const staticIndexPath = path.join(env.staticDir, 'index.html');
 const hasStaticBundle = fs.existsSync(staticIndexPath);
@@ -96,7 +98,9 @@ if (hasStaticBundle) {
       reqPath === '/trpc' ||
       reqPath.startsWith('/trpc/') ||
       reqPath === '/sandbox' ||
-      reqPath.startsWith('/sandbox/')
+      reqPath.startsWith('/sandbox/') ||
+      reqPath === '/app' ||
+      reqPath.startsWith('/app/')
     ) {
       return next();
     }

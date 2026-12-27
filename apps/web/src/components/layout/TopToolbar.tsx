@@ -1,4 +1,4 @@
-import type { SandboxMode } from '@atoms-demo/shared';
+import type { DeployMode, DeploymentStatus, SandboxMode } from '@atoms-demo/shared';
 import {
   Box,
   Check,
@@ -36,6 +36,8 @@ export interface ProjectListItem {
   deployment: {
     slug: string;
     versionNumber: number;
+    status: DeploymentStatus;
+    deployMode: DeployMode;
     updatedAt: string;
   } | null;
 }
@@ -57,7 +59,12 @@ interface TopToolbarProps {
     sandboxMode: SandboxMode;
     currentVersion: number;
     isExample: boolean;
-    deployment: { slug: string; versionNumber: number } | null;
+    deployment: {
+      slug: string;
+      versionNumber: number;
+      status?: DeploymentStatus;
+      deployMode?: DeployMode;
+    } | null;
   } | null;
   versions: VersionSummary[];
   totalDbRecords: number;
@@ -163,6 +170,7 @@ export function TopToolbar({
   }
 
   const isPublished = Boolean(currentProject?.deployment);
+  const isDeploymentPaused = currentProject?.deployment?.status === 'paused';
   const hasUnpublishedChanges =
     isPublished &&
     currentProject &&
@@ -715,10 +723,16 @@ export function TopToolbar({
                 <span
                   className="w-2 h-2 rounded-full"
                   style={{
-                    backgroundColor: hasUnpublishedChanges ? '#fbbf24' : '#10b981',
+                    backgroundColor: isDeploymentPaused
+                      ? '#f59e0b'
+                      : hasUnpublishedChanges
+                        ? '#fbbf24'
+                        : '#10b981',
                   }}
                 />
-                <span>{hasUnpublishedChanges ? 'Update' : 'Published'}</span>
+                <span>
+                  {isDeploymentPaused ? 'Paused' : hasUnpublishedChanges ? 'Update' : 'Published'}
+                </span>
               </>
             ) : (
               <>

@@ -1,12 +1,19 @@
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { type FileMap, normalizeVfsPath } from '@atoms-demo/shared';
 import { sandboxConfig } from './config.js';
 
 const SAFE_PROJECT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
 /** Files generated & owned by the container runtime (never overwritten/deleted by user VFS) */
-const CONTAINER_SCAFFOLD_FILES = new Set(['vite.config.ts', 'tsconfig.json', 'index.html']);
+const CONTAINER_SCAFFOLD_FILES = new Set([
+  'vite.config.ts',
+  'tsconfig.json',
+  'index.html',
+  'server/runtime.ts',
+]);
 
 export function assertValidProjectId(projectId: string): string {
   if (!SAFE_PROJECT_ID_RE.test(projectId)) {
@@ -15,9 +22,21 @@ export function assertValidProjectId(projectId: string): string {
   return projectId;
 }
 
+export function assertValidSlug(slug: string): string {
+  if (!SAFE_SLUG_RE.test(slug)) {
+    throw new Error(`Invalid deployment slug: "${slug}"`);
+  }
+  return slug;
+}
+
 export function getSandboxContainerName(projectId: string): string {
   const safe = assertValidProjectId(projectId).toLowerCase();
   return `atoms-sb-${safe}`;
+}
+
+export function getProdContainerName(slug: string): string {
+  const safe = assertValidSlug(slug).toLowerCase();
+  return `atoms-pub-${safe}`;
 }
 
 export function getSandboxWorkspaceDir(projectId: string): string {
@@ -30,12 +49,24 @@ export function getSandboxHostWorkspaceDir(projectId: string): string {
   return path.posix.join(sandboxConfig.hostWorkspacesDir.replace(/\\/g, '/'), safe);
 }
 
+export function getDeploymentDir(slug: string): string {
+  const safe = assertValidSlug(slug);
+  return path.join(sandboxConfig.deploymentsDir, safe);
+}
+
+export function getHostDeploymentDir(slug: string): string {
+  const safe = assertValidSlug(slug);
+  return path.posix.join(sandboxConfig.hostDeploymentsDir.replace(/\\/g, '/'), safe);
+}
+
 function buildContainerViteConfig(): string {
   return `import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 const projectId = process.env.ATOMS_PROJECT_ID || '';
-const base = projectId ? \`/sandbox/\${projectId}/\` : '/';
+const explicitBase = process.env.ATOMS_BASE_PATH || '';
+const base = explicitBase || (projectId ? \`/sandbox/\${projectId}/\` : '/');
+const sandboxApiPrefix = projectId ? \`/sandbox/\${projectId}/api\` : '/api';
 
 export default defineConfig({
   base,
@@ -48,6 +79,17 @@ export default defineConfig({
     allowedHosts: true,
     fs: {
       allow: ['/workspace', '/opt/sandbox-deps'],
+    },
+    proxy: {
+      [sandboxApiPrefix]: {
+        target: 'http://127.0.0.1:3000',
+        changeOrigin: true,
+        rewrite: (p) => (projectId ? p.replace(new RegExp(\`^/sandbox/\${projectId}\`), '') : p),
+      },
+      '/api': {
+        target: 'http://127.0.0.1:3000',
+        changeOrigin: true,
+      },
     },
   },
   optimizeDeps: {
@@ -76,7 +118,7 @@ function buildContainerTsConfig(): string {
         resolveJsonModule: true,
         allowSyntheticDefaultImports: true,
       },
-      include: ['src'],
+      include: ['src', 'server'],
     },
     null,
     2,
@@ -107,14 +149,19 @@ function buildContainerPackageJson(vfsPackageJson?: string): string {
         build: 'vite build',
       },
       dependencies: {
+        '@hono/node-server': '^1.14.0',
+        hono: '^4.7.4',
+        'lucide-react': '^0.468.0',
         react: '^18.3.1',
         'react-dom': '^18.3.1',
-        'lucide-react': '^0.468.0',
+        zod: '^3.24.2',
       },
       devDependencies: {
+        '@types/node': '^22.14.0',
         '@types/react': '^18.3.20',
         '@types/react-dom': '^18.3.5',
         '@vitejs/plugin-react': '^4.3.4',
+        tsx: '^4.19.3',
         typescript: '^5.8.3',
         vite: '^6.2.5',
       },
@@ -122,6 +169,140 @@ function buildContainerPackageJson(vfsPackageJson?: string): string {
     null,
     2,
   )}\n`;
+}
+
+export function buildContainerApiClientTs(): string {
+  return `// Protected Atoms Full-Stack API Client — do not edit manually.
+// Automatically adapts request prefix across dev (/sandbox/:id) and prod (/app/:slug).
+
+export function getApiBasePrefix(): string {
+  if (typeof window === 'undefined') return '';
+  const pathname = window.location.pathname || '';
+  const sandboxMatch = pathname.match(/^\\/sandbox\\/([^/]+)/);
+  if (sandboxMatch) return \`/sandbox/\${sandboxMatch[1]}\`;
+  const appMatch = pathname.match(/^\\/app\\/([^/]+)/);
+  if (appMatch) return \`/app/\${appMatch[1]}\`;
+  return '';
+}
+
+export function apiUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : \`/\${path}\`;
+  return \`\${getApiBasePrefix()}\${normalized}\`;
+}
+
+export async function apiFetch<T = unknown>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const resp = await fetch(apiUrl(path), { ...init, headers });
+  const text = await resp.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+  if (!resp.ok) {
+    const message =
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : \`Request failed (HTTP \${resp.status})\`;
+    throw new Error(message);
+  }
+  return payload as T;
+}
+`;
+}
+
+export function buildContainerServerRuntimeTs(): string {
+  return `// Protected Atoms Full-Stack Server Runtime — do not edit manually.
+// Dev mode listens on 127.0.0.1:3000; prod mode listens on 0.0.0.0:3000 and serves dist/ static files.
+import fs from 'node:fs';
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import type { Hono } from 'hono';
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+export function startServer(app: Hono): void {
+  const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
+  const staticDirRaw = (process.env.SERVE_STATIC_DIR || '').trim();
+  const host = process.env.HOST || (staticDirRaw ? '0.0.0.0' : '127.0.0.1');
+
+  if (staticDirRaw) {
+    const staticDir = path.resolve(staticDirRaw);
+    const indexHtmlPath = path.join(staticDir, 'index.html');
+
+    app.get('*', (c, next) => {
+      const reqPath = c.req.path;
+      if (reqPath === '/api' || reqPath.startsWith('/api/')) {
+        return next();
+      }
+
+      const safeRel = path.normalize(reqPath).replace(/^(\\.\\.(\\/|\\\\|$))+/, '');
+      const candidate = path.join(staticDir, safeRel === '/' ? 'index.html' : safeRel);
+
+      if (
+        candidate.startsWith(staticDir) &&
+        fs.existsSync(candidate) &&
+        fs.statSync(candidate).isFile()
+      ) {
+        const ext = path.extname(candidate).toLowerCase();
+        const mime = MIME_TYPES[ext] || 'application/octet-stream';
+        const isAsset = candidate.includes(\`\${path.sep}assets\${path.sep}\`);
+        const buf = fs.readFileSync(candidate);
+        return c.body(new Uint8Array(buf), 200, {
+          'Content-Type': mime,
+          'Cache-Control': isAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache, must-revalidate',
+        });
+      }
+
+      if (reqPath.startsWith('/assets/')) {
+        return c.text('Not Found', 404);
+      }
+
+      if (fs.existsSync(indexHtmlPath)) {
+        const html = fs.readFileSync(indexHtmlPath, 'utf8');
+        return c.html(html, 200, {
+          'Cache-Control': 'no-cache, must-revalidate',
+        });
+      }
+
+      return c.text('Frontend build not found', 404);
+    });
+  }
+
+  serve({ fetch: app.fetch, port, hostname: host }, (info) => {
+    console.log(
+      \`[server] Hono listening on http://\${host}:\${info.port}\${staticDirRaw ? \` (static: \${staticDirRaw})\` : ''}\`,
+    );
+  });
+}
+`;
 }
 
 function extractTitle(html: string | undefined): string {
@@ -172,7 +353,7 @@ function buildContainerIndexHtml(projectId: string, publicIndexHtml?: string): s
 /**
  * Container-aware Atoms Cloud SDK:
  * - Inside Workspace iframe: uses host postMessage bridge so Database badge stays live.
- * - Opened standalone at /sandbox/:projectId/: calls same-origin /api/app-data REST directly.
+ * - Opened standalone at /sandbox/:projectId/ or /app/:slug/: calls same-origin /api/app-data REST directly.
  */
 function buildContainerDbSdk(projectId: string): string {
   return `// Protected Atoms Cloud SDK — container dual-transport edition.
@@ -314,7 +495,13 @@ async function writeTextFileIfChanged(absPath: string, content: string): Promise
 async function collectRelativeFiles(dir: string, baseDir: string, out: Set<string>): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') {
+    // Never touch pre-warmed node_modules symlink, build dist, git, or persistent SQLite data/
+    if (
+      entry.name === 'node_modules' ||
+      entry.name === '.git' ||
+      entry.name === 'dist' ||
+      entry.name === 'data'
+    ) {
       continue;
     }
     const full = path.join(dir, entry.name);
@@ -328,22 +515,27 @@ async function collectRelativeFiles(dir: string, baseDir: string, out: Set<strin
 }
 
 /**
- * Writes the full project VFS snapshot plus protected container Vite/TS scaffolding to disk.
- * Removes stale user files that are no longer in the VFS while preserving node_modules symlink.
+ * Writes the full project VFS snapshot plus protected container Vite/TS/Server scaffolding to disk.
+ * Preserves node_modules symlink, dist/, and persistent data/app.db across syncs.
  */
 export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Promise<string> {
   const workspaceDir = getSandboxWorkspaceDir(projectId);
-  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.mkdir(path.join(workspaceDir, 'data'), { recursive: true });
 
   const desiredFiles = new Map<string, string>();
+  let hasServerFiles = false;
 
   for (const [rawPath, content] of Object.entries(files)) {
     const normalized = normalizeVfsPath(rawPath);
     if (!normalized.ok) continue;
     const relPath = normalized.path;
+    if (relPath.startsWith('server/')) {
+      hasServerFiles = true;
+    }
     if (CONTAINER_SCAFFOLD_FILES.has(relPath)) continue;
     if (relPath === 'package.json') continue;
     if (relPath === 'src/lib/db.ts') continue;
+    if (relPath === 'src/lib/api.ts') continue;
     desiredFiles.set(relPath, content);
   }
 
@@ -354,7 +546,14 @@ export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Pr
   desiredFiles.set('index.html', buildContainerIndexHtml(projectId, files['public/index.html']));
   desiredFiles.set('src/lib/db.ts', buildContainerDbSdk(projectId));
 
-  // Remove stale files from previous versions
+  if (hasServerFiles || files['src/lib/api.ts'] !== undefined) {
+    desiredFiles.set('src/lib/api.ts', buildContainerApiClientTs());
+  }
+  if (hasServerFiles) {
+    desiredFiles.set('server/runtime.ts', buildContainerServerRuntimeTs());
+  }
+
+  // Remove stale files from previous versions (preserving data/, dist/, node_modules)
   const existingOnDisk = new Set<string>();
   await collectRelativeFiles(workspaceDir, workspaceDir, existingOnDisk);
   for (const rel of existingOnDisk) {
@@ -373,7 +572,7 @@ export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Pr
 }
 
 /**
- * Incrementally writes a single updated VFS file into the container workspace (triggers Vite HMR).
+ * Incrementally writes a single updated VFS file into the container workspace (triggers Vite HMR / tsx watch).
  */
 export async function upsertWorkspaceFileOnDisk(
   projectId: string,
@@ -383,10 +582,16 @@ export async function upsertWorkspaceFileOnDisk(
   const normalized = normalizeVfsPath(rawPath);
   if (!normalized.ok) return;
   const relPath = normalized.path;
-  if (CONTAINER_SCAFFOLD_FILES.has(relPath) || relPath === 'src/lib/db.ts') return;
+  if (
+    CONTAINER_SCAFFOLD_FILES.has(relPath) ||
+    relPath === 'src/lib/db.ts' ||
+    relPath === 'src/lib/api.ts'
+  ) {
+    return;
+  }
 
   const workspaceDir = getSandboxWorkspaceDir(projectId);
-  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.mkdir(path.join(workspaceDir, 'data'), { recursive: true });
 
   if (relPath === 'package.json') {
     await writeTextFileIfChanged(
@@ -400,6 +605,17 @@ export async function upsertWorkspaceFileOnDisk(
     await writeTextFileIfChanged(
       path.join(workspaceDir, 'index.html'),
       buildContainerIndexHtml(projectId, content),
+    );
+  }
+
+  if (relPath.startsWith('server/')) {
+    await writeTextFileIfChanged(
+      path.join(workspaceDir, 'server', 'runtime.ts'),
+      buildContainerServerRuntimeTs(),
+    );
+    await writeTextFileIfChanged(
+      path.join(workspaceDir, 'src', 'lib', 'api.ts'),
+      buildContainerApiClientTs(),
     );
   }
 
@@ -418,7 +634,8 @@ export async function deleteWorkspaceFileOnDisk(projectId: string, rawPath: stri
   if (
     CONTAINER_SCAFFOLD_FILES.has(relPath) ||
     relPath === 'package.json' ||
-    relPath === 'src/lib/db.ts'
+    relPath === 'src/lib/db.ts' ||
+    relPath === 'src/lib/api.ts'
   ) {
     return;
   }
@@ -434,4 +651,89 @@ export async function deleteWorkspaceFileOnDisk(projectId: string, rawPath: stri
 export async function removeSandboxWorkspaceDir(projectId: string): Promise<void> {
   const workspaceDir = getSandboxWorkspaceDir(projectId);
   await fs.rm(workspaceDir, { recursive: true, force: true }).catch(() => {});
+}
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryCheckpointSqlite(dbFilePath: string): void {
+  try {
+    const req = createRequire(import.meta.url);
+    const sqlite = req('node:sqlite') as {
+      DatabaseSync: new (filename: string) => { exec: (sql: string) => void; close: () => void };
+    };
+    const db = new sqlite.DatabaseSync(dbFilePath);
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Ignore if node:sqlite is unavailable or db is locked
+  }
+}
+
+/**
+ * Freezes built production assets (dist/, server/, package.json) from a dev workspace
+ * into an isolated deployment directory (/app/deployments/<slug>).
+ * Preserves existing production data/app.db on re-publish so live user data is never overwritten.
+ */
+export async function freezeDeploymentFiles(projectId: string, slug: string): Promise<string> {
+  const workspaceDir = getSandboxWorkspaceDir(projectId);
+  const deployDir = getDeploymentDir(slug);
+
+  const srcDist = path.join(workspaceDir, 'dist');
+  if (!(await pathExists(path.join(srcDist, 'index.html')))) {
+    throw new Error('构建产物 dist/index.html 不存在，请先确保 npm run build 成功。');
+  }
+
+  await fs.mkdir(deployDir, { recursive: true });
+  await fs.mkdir(path.join(deployDir, 'data'), { recursive: true });
+
+  // 1. Replace frozen dist/
+  const dstDist = path.join(deployDir, 'dist');
+  await fs.rm(dstDist, { recursive: true, force: true });
+  await fs.cp(srcDist, dstDist, { recursive: true });
+
+  // 2. Replace frozen server/ if present
+  const srcServer = path.join(workspaceDir, 'server');
+  const dstServer = path.join(deployDir, 'server');
+  await fs.rm(dstServer, { recursive: true, force: true });
+  if (await pathExists(srcServer)) {
+    await fs.cp(srcServer, dstServer, { recursive: true });
+    await writeTextFileIfChanged(
+      path.join(dstServer, 'runtime.ts'),
+      buildContainerServerRuntimeTs(),
+    );
+  }
+
+  // 3. Copy package.json
+  const srcPkg = path.join(workspaceDir, 'package.json');
+  if (await pathExists(srcPkg)) {
+    await fs.copyFile(srcPkg, path.join(deployDir, 'package.json'));
+  }
+
+  // 4. Initial SQLite seed ONLY on first publish; preserve live production data/app.db on updates
+  const srcDb = path.join(workspaceDir, 'data', 'app.db');
+  const dstDb = path.join(deployDir, 'data', 'app.db');
+  if (!(await pathExists(dstDb)) && (await pathExists(srcDb))) {
+    tryCheckpointSqlite(srcDb);
+    await fs.copyFile(srcDb, dstDb);
+  }
+
+  return deployDir;
+}
+
+/**
+ * Removes the frozen deployment directory on unpublish / project deletion.
+ */
+export async function removeDeploymentDir(slug: string): Promise<void> {
+  const deployDir = getDeploymentDir(slug);
+  await fs.rm(deployDir, { recursive: true, force: true }).catch(() => {});
 }

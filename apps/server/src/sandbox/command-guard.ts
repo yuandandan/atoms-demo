@@ -16,6 +16,8 @@ const ALLOWED_BINARIES = new Set([
   'vite',
   'npm',
   'node',
+  'tsx',
+  'curl',
   'ls',
   'cat',
   'head',
@@ -27,8 +29,32 @@ const ALLOWED_BINARIES = new Set([
   'echo',
 ]);
 
-const ALLOWED_NPX_TARGETS = new Set(['tsc', 'vite', 'typescript']);
+const ALLOWED_NPX_TARGETS = new Set(['tsc', 'vite', 'typescript', 'tsx']);
 const ALLOWED_NPM_SUBCOMMANDS = new Set(['run', 'list', 'ls', '-v', '--version']);
+const ALLOWED_CURL_URL_RE = /^http:\/\/(127\.0\.0\.1|localhost):(3000|5173)(\/[^\s]*)?$/;
+const ALLOWED_CURL_FLAGS = new Set([
+  '-s',
+  '-S',
+  '-sS',
+  '-i',
+  '-I',
+  '-f',
+  '-fsS',
+  '-sf',
+  '--silent',
+  '--show-error',
+  '--fail',
+  '-X',
+  '--request',
+  '-H',
+  '--header',
+  '-d',
+  '--data',
+  '--data-raw',
+  '-m',
+  '--max-time',
+  '-w',
+]);
 
 export type ParsedCommandResult =
   | { ok: true; argv: string[]; normalized: string }
@@ -72,6 +98,64 @@ function tokenizeCommand(raw: string): string[] | null {
 }
 
 /**
+ * Validates curl arguments strictly to localhost:3000 / localhost:5173 for local API smoke testing.
+ */
+function validateCurlCommand(argv: string[], normalized: string): ParsedCommandResult {
+  const args = argv.slice(1);
+  let urlCount = 0;
+
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token.startsWith('-')) {
+      if (!ALLOWED_CURL_FLAGS.has(token)) {
+        return {
+          ok: false,
+          error: `安全策略不支持 curl 参数 "${token}"（仅允许 -s/-S/-i/-X/-H/-d/-m）。`,
+        };
+      }
+      if (
+        token === '-X' ||
+        token === '--request' ||
+        token === '-H' ||
+        token === '--header' ||
+        token === '-d' ||
+        token === '--data' ||
+        token === '--data-raw' ||
+        token === '-m' ||
+        token === '--max-time' ||
+        token === '-w'
+      ) {
+        i += 1; // skip flag value
+        if (i >= args.length) {
+          return { ok: false, error: `curl 参数 "${token}" 缺少值。` };
+        }
+      }
+      continue;
+    }
+
+    if (!ALLOWED_CURL_URL_RE.test(token)) {
+      return {
+        ok: false,
+        error: `curl 仅允许请求容器本地接口（http://127.0.0.1:3000/... 或 :5173/...），拒绝访问：${token}`,
+      };
+    }
+    urlCount += 1;
+  }
+
+  if (urlCount !== 1) {
+    return {
+      ok: false,
+      error: 'curl 命令必须包含且仅包含一个容器本地 URL（如 http://127.0.0.1:3000/api/health）。',
+    };
+  }
+
+  // Enforce a safe max-time if caller omitted it
+  const hasTimeout = args.some((a) => a === '-m' || a === '--max-time');
+  const finalArgv = hasTimeout ? argv : ['curl', '--max-time', '10', ...args];
+  return { ok: true, argv: finalArgv, normalized };
+}
+
+/**
  * Strictly validates and parses container exec commands against an allowlist.
  * Commands are executed directly as argv without a shell, preventing injection.
  */
@@ -80,8 +164,8 @@ export function validateSandboxCommand(rawCommand: string): ParsedCommandResult 
   if (!trimmed) {
     return { ok: false, error: '命令不能为空。' };
   }
-  if (trimmed.length > 300) {
-    return { ok: false, error: '命令长度超过 300 字符安全上限。' };
+  if (trimmed.length > 500) {
+    return { ok: false, error: '命令长度超过 500 字符安全上限。' };
   }
   if (FORBIDDEN_METACHARS.test(trimmed)) {
     return {
@@ -104,12 +188,15 @@ export function validateSandboxCommand(rawCommand: string): ParsedCommandResult 
   if (!ALLOWED_BINARIES.has(bin)) {
     return {
       ok: false,
-      error: `命令 "${bin}" 不在容器安全白名单内（允许：npx tsc / npm run / node / ls / cat / grep / head / tail / find / wc）。`,
+      error: `命令 "${bin}" 不在容器安全白名单内（允许：npx tsc / npm run / node / tsx / curl / ls / cat / grep / head / tail / find / wc）。`,
     };
   }
 
+  if (bin === 'curl') {
+    return validateCurlCommand(argv, trimmed);
+  }
+
   if (bin === 'npx') {
-    // Allow optional flags like --no-install before tool name
     const target = argv.slice(1).find((arg) => !arg.startsWith('-'));
     if (!target || !ALLOWED_NPX_TARGETS.has(target)) {
       return {
@@ -117,7 +204,6 @@ export function validateSandboxCommand(rawCommand: string): ParsedCommandResult 
         error: `npx 仅允许调用预装工具（${Array.from(ALLOWED_NPX_TARGETS).join(', ')}），禁止下载任意远端包。`,
       };
     }
-    // Rewrite `npx tsc ...` to direct pre-installed binary to avoid any network/npm cache overhead
     const targetIndex = argv.indexOf(target);
     const restArgs = argv.slice(targetIndex + 1);
     const directBin = target === 'typescript' ? 'tsc' : target;
@@ -138,10 +224,13 @@ export function validateSandboxCommand(rawCommand: string): ParsedCommandResult 
     }
   }
 
-  if (bin === 'node') {
+  if (bin === 'node' || bin === 'tsx') {
     const hasEval = argv.some((a) => a === '-e' || a === '--eval' || a === '-p' || a === '--print');
     if (hasEval) {
-      return { ok: false, error: '安全策略禁止使用 node -e / --eval 执行内联代码。' };
+      return {
+        ok: false,
+        error: `安全策略禁止使用 ${bin} -e / --eval 执行内联代码（如需测试容器接口请直接使用 curl http://127.0.0.1:3000/api/...）。`,
+      };
     }
   }
 

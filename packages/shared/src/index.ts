@@ -34,6 +34,18 @@ export const SANDBOX_MODES = ['browser', 'container'] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
 export const sandboxModeSchema = z.enum(SANDBOX_MODES);
 
+export const SANDBOX_KINDS = ['dev', 'prod'] as const;
+export type SandboxKind = (typeof SANDBOX_KINDS)[number];
+export const sandboxKindSchema = z.enum(SANDBOX_KINDS);
+
+export const DEPLOYMENT_STATUSES = ['live', 'paused'] as const;
+export type DeploymentStatus = (typeof DEPLOYMENT_STATUSES)[number];
+export const deploymentStatusSchema = z.enum(DEPLOYMENT_STATUSES);
+
+export const DEPLOY_MODES = ['snapshot', 'container'] as const;
+export type DeployMode = (typeof DEPLOY_MODES)[number];
+export const deployModeSchema = z.enum(DEPLOY_MODES);
+
 export const CONTAINER_STATUSES = [
   'creating',
   'running',
@@ -75,6 +87,9 @@ export type SandboxStats = z.infer<typeof sandboxStatsSchema>;
 export const sandboxStateInfoSchema = z.object({
   projectId: z.string(),
   projectName: z.string().optional(),
+  kind: sandboxKindSchema.optional(),
+  slug: z.string().optional(),
+  deploymentStatus: deploymentStatusSchema.optional(),
   mode: sandboxModeSchema,
   status: containerStatusSchema,
   containerId: z.string().optional(),
@@ -127,7 +142,12 @@ export interface ContextUsageInfo {
 }
 
 /** Files that cannot be overwritten or deleted by the Agent or manual editor */
-export const PROTECTED_FILES = new Set<string>(['src/lib/preview-bridge.ts', 'src/lib/db.ts']);
+export const PROTECTED_FILES = new Set<string>([
+  'src/lib/preview-bridge.ts',
+  'src/lib/db.ts',
+  'src/lib/api.ts',
+  'server/runtime.ts',
+]);
 
 /** Entry files that cannot be deleted */
 export const UNDELETABLE_FILES = new Set<string>([
@@ -138,6 +158,8 @@ export const UNDELETABLE_FILES = new Set<string>([
   'package.json',
   'src/lib/preview-bridge.ts',
   'src/lib/db.ts',
+  'src/lib/api.ts',
+  'server/runtime.ts',
 ]);
 
 /**
