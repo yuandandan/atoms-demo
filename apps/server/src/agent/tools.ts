@@ -9,6 +9,7 @@ import {
 import { tool } from 'ai';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
+import type { SandboxExecResult } from '../sandbox/index.js';
 import { searchStockImages } from '../services/image-search.js';
 
 const PROVIDER_DISPLAY_NAME: Record<'unsplash' | 'pexels' | 'wikimedia', string> = {
@@ -43,8 +44,9 @@ export interface VfsToolCallbacks {
     durationMs: number;
     detail?: ToolStepDetail;
   }) => void;
-  onFileUpsert: (path: string, content: string) => void;
-  onFileDelete: (path: string) => void;
+  onFileUpsert: (path: string, content: string) => void | Promise<void>;
+  onFileDelete: (path: string) => void | Promise<void>;
+  execCommand?: (command: string) => Promise<SandboxExecResult>;
 }
 
 export interface VfsWorkspace {
@@ -252,7 +254,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
 
       workspace.files[filePath] = content;
       workspace.changedFiles.add(filePath);
-      callbacks.onFileUpsert(filePath, content);
+      await callbacks.onFileUpsert(filePath, content);
 
       const summary = isNew ? `+${lineCount} 行` : `更新 ${lineCount} 行`;
       callbacks.onToolEnd({
@@ -374,7 +376,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
 
       workspace.files[filePath] = updated;
       workspace.changedFiles.add(filePath);
-      callbacks.onFileUpsert(filePath, updated);
+      await callbacks.onFileUpsert(filePath, updated);
 
       const oldLines = oldText.split('\n').length;
       const newLines = newText.split('\n').length;
@@ -458,7 +460,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
 
       delete workspace.files[filePath];
       workspace.changedFiles.add(filePath);
-      callbacks.onFileDelete(filePath);
+      await callbacks.onFileDelete(filePath);
 
       callbacks.onToolEnd({
         toolCallId,
@@ -579,12 +581,81 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
     },
   });
 
-  return {
+  const baseTools = {
     listFiles,
     readFile,
     writeFile,
     replaceInFile,
     deleteFile,
     searchImages,
+  };
+
+  if (!callbacks.execCommand) {
+    return baseTools;
+  }
+
+  const execCommandFn = callbacks.execCommand;
+  const runCommand = tool({
+    description:
+      'Execute a safe, whitelisted command inside the isolated Docker container workspace (/workspace). Use this to run `npx tsc --noEmit` for real TypeScript type checking, `npm run build`, or inspect files (`ls`, `cat`, `grep`). Shell operators (;, &&, |, >) are blocked.',
+    parameters: z.object({
+      command: z
+        .string()
+        .min(1)
+        .max(300)
+        .describe('Single whitelisted command to execute, e.g. "npx tsc --noEmit"'),
+    }),
+    execute: async ({ command }) => {
+      const startedAt = Date.now();
+      const toolCallId = `tc_${nanoid(8)}`;
+      const trimmed = command.trim();
+
+      callbacks.onToolStart({
+        toolCallId,
+        name: 'runCommand',
+        label: '执行命令',
+        argsSummary: trimmed,
+        detail: {
+          kind: 'command',
+          command: trimmed,
+        },
+      });
+
+      const res = await execCommandFn(trimmed);
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      const outputText = res.output || res.error || '';
+      const summary = res.ok
+        ? 'exit 0 · 通过'
+        : `exit ${res.exitCode}${res.error ? ` · ${res.error.slice(0, 40)}` : ''}`;
+
+      callbacks.onToolEnd({
+        toolCallId,
+        name: 'runCommand',
+        ok: res.ok,
+        summary,
+        durationMs,
+        detail: {
+          kind: 'command',
+          command: res.command,
+          exitCode: res.exitCode,
+          output: outputText,
+          truncated: res.truncated,
+          errorMessage: res.ok ? undefined : res.error || outputText.slice(0, 300),
+        },
+      });
+
+      return {
+        ok: res.ok,
+        command: res.command,
+        exitCode: res.exitCode,
+        output: outputText || '(no output — passed cleanly)',
+        truncated: res.truncated,
+      };
+    },
+  });
+
+  return {
+    ...baseTools,
+    runCommand,
   };
 }

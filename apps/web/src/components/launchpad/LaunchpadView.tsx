@@ -2,9 +2,20 @@ import {
   type ChatAttachment,
   type ContextUsageInfo,
   DEFAULT_IMAGE_ONLY_PROMPT,
+  type SandboxMode,
   UPLOAD_LIMITS,
 } from '@atoms-demo/shared';
-import { ArrowRight, Camera, Database, Eye, Layers, PanelLeftOpen, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Box,
+  Camera,
+  Database,
+  Eye,
+  Globe,
+  Layers,
+  PanelLeftOpen,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatFileSize, validateImageFile } from '../../lib/uploads';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -32,7 +43,7 @@ interface LaunchpadViewProps {
     contextUsage: ContextUsageInfo;
   } | null;
   isLaunching: boolean;
-  onLaunchBuild: (prompt: string, stagedFiles: File[]) => Promise<void>;
+  onLaunchBuild: (prompt: string, stagedFiles: File[], sandboxMode: SandboxMode) => Promise<void>;
   onSelectProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => Promise<void>;
   onEnterIde?: () => void;
@@ -54,8 +65,18 @@ export function LaunchpadView({
   onDeleteProject,
   onEnterIde,
 }: LaunchpadViewProps) {
-  const { theme, systemConfig, reasoningEffort, setReasoningEffort } = useWorkspaceStore();
+  const {
+    theme,
+    systemConfig,
+    reasoningEffort,
+    setReasoningEffort,
+    preferredSandboxMode,
+    setPreferredSandboxMode,
+  } = useWorkspaceStore();
   const isDark = theme === 'dark';
+  const containerAvailable = Boolean(systemConfig?.containerSandboxAvailable);
+  const activeSandboxMode: SandboxMode = containerAvailable ? preferredSandboxMode : 'browser';
+  const sandboxLimits = systemConfig?.sandboxLimits;
 
   const [input, setInput] = useState('');
   const [stagedImages, setStagedImages] = useState<StagedImageItem[]>([]);
@@ -205,7 +226,7 @@ export function LaunchpadView({
     const finalPrompt = trimmed || DEFAULT_IMAGE_ONLY_PROMPT;
     const filesToUpload = stagedImages.map((s) => s.file);
 
-    await onLaunchBuild(finalPrompt, filesToUpload);
+    await onLaunchBuild(finalPrompt, filesToUpload, activeSandboxMode);
   }
 
   function handleFillPrompt(tpl: InspirationTemplate) {
@@ -222,7 +243,7 @@ export function LaunchpadView({
 
   function handleDirectBuild(tpl: InspirationTemplate) {
     if (isLaunching) return;
-    void onLaunchBuild(tpl.prompt, []);
+    void onLaunchBuild(tpl.prompt, [], activeSandboxMode);
   }
 
   return (
@@ -339,8 +360,136 @@ export function LaunchpadView({
           </div>
         </div>
 
+        {/* Dual-Engine Sandbox Mode Selector */}
+        <div
+          data-testid="sandbox-mode-selector"
+          className="w-full max-w-[740px] mx-auto mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+        >
+          <button
+            type="button"
+            data-testid="sandbox-mode-browser"
+            onClick={() => setPreferredSandboxMode('browser')}
+            className="rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer flex items-start gap-2.5 backdrop-blur-sm"
+            style={{
+              backgroundColor:
+                activeSandboxMode === 'browser' ? 'var(--bg-surface)' : 'var(--lp-surface-glass)',
+              borderColor:
+                activeSandboxMode === 'browser' ? 'var(--focus-ring)' : 'var(--border-subtle)',
+              boxShadow:
+                activeSandboxMode === 'browser'
+                  ? '0 0 0 1px var(--focus-ring), var(--shadow-xs)'
+                  : 'none',
+            }}
+          >
+            <div
+              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+              style={{
+                backgroundColor:
+                  activeSandboxMode === 'browser' ? 'var(--focus-soft)' : 'var(--bg-subtle)',
+                color:
+                  activeSandboxMode === 'browser' ? 'var(--focus-ring)' : 'var(--text-secondary)',
+              }}
+            >
+              <Globe className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="text-[12.5px] font-semibold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  浏览器沙箱
+                </span>
+                <span
+                  className="rounded-full px-1.5 py-px font-mono text-[10px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  Sandpack
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                极速启动 · 零服务器算力 · 适合前端原型与高配额试玩
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="sandbox-mode-container"
+            disabled={!containerAvailable}
+            onClick={() => containerAvailable && setPreferredSandboxMode('container')}
+            title={
+              containerAvailable
+                ? '独立 Linux Docker 容器隔离执行与真实编译自检'
+                : '本地未检测到 Docker，部署环境可用'
+            }
+            className={`rounded-xl border px-3.5 py-2.5 text-left transition-all flex items-start gap-2.5 backdrop-blur-sm ${
+              containerAvailable ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'
+            }`}
+            style={{
+              backgroundColor:
+                activeSandboxMode === 'container' ? 'var(--bg-surface)' : 'var(--lp-surface-glass)',
+              borderColor:
+                activeSandboxMode === 'container'
+                  ? 'var(--status-success)'
+                  : 'var(--border-subtle)',
+              boxShadow:
+                activeSandboxMode === 'container'
+                  ? '0 0 0 1px var(--status-success), var(--shadow-xs)'
+                  : 'none',
+            }}
+          >
+            <div
+              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+              style={{
+                backgroundColor:
+                  activeSandboxMode === 'container'
+                    ? 'var(--status-success-bg)'
+                    : 'var(--bg-subtle)',
+                color:
+                  activeSandboxMode === 'container'
+                    ? 'var(--status-success)'
+                    : 'var(--text-secondary)',
+              }}
+            >
+              <Box className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="text-[12.5px] font-semibold tracking-tight"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  云端容器
+                </span>
+                <span
+                  className="rounded-full px-1.5 py-px font-mono text-[10px]"
+                  style={{
+                    backgroundColor: containerAvailable
+                      ? 'var(--status-success-bg)'
+                      : 'var(--bg-subtle)',
+                    color: containerAvailable ? 'var(--status-success)' : 'var(--text-muted)',
+                  }}
+                >
+                  {containerAvailable
+                    ? `Docker · ${sandboxLimits?.cpus ?? 0.5}C/${sandboxLimits?.memoryMb ?? 256}MB`
+                    : '本地未检测到 Docker'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                {containerAvailable
+                  ? '独立 Docker 隔离 · 真实终端与 tsc 编译自检 · 空闲自动休眠回收'
+                  : '本地未检测到 Docker，部署环境可用（独立容器隔离 + tsc 自检）'}
+              </p>
+            </div>
+          </button>
+        </div>
+
         {/* Centered Elevated Floating Composer */}
-        <div className="w-full mt-7">
+        <div className="w-full mt-3.5">
           <FloatingComposer
             variant="launchpad"
             externalTextareaRef={textareaRef}

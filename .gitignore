@@ -24,9 +24,11 @@ apps/web/.env
 *.db-shm
 apps/server/prisma/*.db*
 
-# User uploaded images (runtime data)
+# User uploaded images & sandbox workspaces (runtime data)
 data/uploads/
 apps/server/data/uploads/
+sandboxes/
+apps/server/data/sandboxes/
 
 # Logs & OS
 *.log

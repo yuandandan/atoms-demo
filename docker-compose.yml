@@ -8,5 +8,28 @@ services:
       - "127.0.0.1:8088:3001"
     env_file:
       - .env
+    environment:
+      - DOCKER_SOCKET_PATH=/var/run/docker.sock
+      - SANDBOX_BASE_IMAGE=atoms-sandbox-base:latest
+      - SANDBOX_DOCKER_NETWORK=atoms-sandbox-net
+      - SANDBOX_WORKSPACES_DIR=/app/sandboxes
+      - SANDBOX_HOST_WORKSPACES_DIR=/data/apps/atoms-demo/sandboxes
+      - SANDBOX_MAX_RUNNING=2
+      - SANDBOX_MEMORY_MB=256
+      - SANDBOX_MEMORY_SWAP_MB=384
+      - SANDBOX_CPUS=0.5
+      - SANDBOX_PIDS_LIMIT=64
+      - SANDBOX_IDLE_PAUSE_SEC=180
+      - SANDBOX_IDLE_STOP_SEC=300
+      - SANDBOX_IDLE_DESTROY_SEC=1800
     volumes:
       - ./data:/app/data
+      - ./sandboxes:/app/sandboxes
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - atoms-sandbox-net
+
+networks:
+  atoms-sandbox-net:
+    name: atoms-sandbox-net
+    driver: bridge

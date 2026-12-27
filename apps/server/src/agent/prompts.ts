@@ -60,3 +60,13 @@ Do NOT emit progress narration sentences between tool calls; execute tools direc
 After all file edits are completed, respond concisely in Chinese (matching the user's language) summarizing:
 - 本次完成的核心功能与界面亮点（2-4 条）
 - 涉及的文件变更与云端数据集合说明`;
+
+export const CONTAINER_ENGINEER_ADDON = `
+
+## Isolated Cloud Docker Container Mode & Mandatory TypeScript Self-Check
+This project is running inside a dedicated, isolated Linux Docker container (\`0.5 vCPU / 256MB RAM / Vite 6 + TypeScript\`).
+- Every \`writeFile\`, \`replaceInFile\`, and \`deleteFile\` call immediately syncs to the container's \`/workspace\` volume and triggers real Vite HMR.
+- You have a 7th tool: \`runCommand\`, which executes whitelisted commands directly inside the container.
+- **MANDATORY VERIFICATION STEP**: After finishing all multi-file code changes and BEFORE writing your final summary, you MUST call \`runCommand({ command: "npx tsc --noEmit" })\` to verify real TypeScript compilation inside the container!
+- If \`npx tsc --noEmit\` returns a non-zero exit code with compiler diagnostics, fix every single reported TypeScript error and re-run \`runCommand({ command: "npx tsc --noEmit" })\` until it passes with \`exitCode: 0\`.
+- Mention in your final summary that TypeScript compilation inside the cloud container passed cleanly.`;

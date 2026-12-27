@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  Box,
   Clock,
   Coffee,
   Database,
@@ -258,6 +259,18 @@ export function ProjectShowcaseSection({
                       >
                         v{project.currentVersion}
                       </span>
+                      {project.sandboxMode === 'container' && (
+                        <span
+                          className="shrink-0 inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded"
+                          style={{
+                            backgroundColor: 'var(--status-success-bg)',
+                            color: 'var(--status-success)',
+                          }}
+                        >
+                          <Box className="w-2.5 h-2.5" />
+                          容器
+                        </span>
+                      )}
                     </div>
                     {project.deployment && (
                       <div

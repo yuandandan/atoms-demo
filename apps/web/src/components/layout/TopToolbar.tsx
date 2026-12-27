@@ -1,4 +1,6 @@
+import type { SandboxMode } from '@atoms-demo/shared';
 import {
+  Box,
   Check,
   ChevronDown,
   Code2,
@@ -12,16 +14,19 @@ import {
   RotateCcw,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type WorkspaceTab, useWorkspaceStore } from '../../stores/workspace';
+import { SandboxPoolPopover } from '../sandbox/SandboxPoolPopover';
 
 export interface ProjectListItem {
   id: string;
   name: string;
   description: string;
+  sandboxMode: SandboxMode;
   currentVersion: number;
   isExample: boolean;
   recordCount: number;
@@ -49,6 +54,7 @@ interface TopToolbarProps {
   currentProject: {
     id: string;
     name: string;
+    sandboxMode: SandboxMode;
     currentVersion: number;
     isExample: boolean;
     deployment: { slug: string; versionNumber: number } | null;
@@ -63,6 +69,7 @@ interface TopToolbarProps {
   onPreviewVersion: (versionNumber: number | null) => void;
   onRollbackVersion: (versionNumber: number) => Promise<void>;
   onOpenPublish: () => void;
+  onPoolMutated?: () => void;
 }
 
 function AtomsBrandLogo() {
@@ -99,9 +106,12 @@ export function TopToolbar({
   onPreviewVersion,
   onRollbackVersion,
   onOpenPublish,
+  onPoolMutated,
 }: TopToolbarProps) {
-  const { activeTab, setActiveTab, theme, toggleTheme, previewingVersion } = useWorkspaceStore();
+  const { activeTab, setActiveTab, theme, toggleTheme, previewingVersion, systemConfig } =
+    useWorkspaceStore();
   const isLaunchpad = mode === 'launchpad';
+  const isContainerProject = currentProject?.sandboxMode === 'container';
 
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
@@ -137,6 +147,9 @@ export function TopToolbar({
     { key: 'preview', label: 'Preview', icon: Eye },
     { key: 'code', label: 'Code', icon: Code2 },
     { key: 'database', label: 'Database', icon: Database, badge: totalDbRecords },
+    ...(isContainerProject
+      ? [{ key: 'terminal' as const, label: 'Terminal', icon: Terminal }]
+      : []),
   ];
 
   async function submitRename(projectId: string) {
@@ -311,6 +324,17 @@ export function TopToolbar({
                                 >
                                   {p.name}
                                 </span>
+                                {p.sandboxMode === 'container' && (
+                                  <span
+                                    className="shrink-0 rounded px-1 py-px text-[9.5px] font-medium"
+                                    style={{
+                                      backgroundColor: 'var(--status-success-bg)',
+                                      color: 'var(--status-success)',
+                                    }}
+                                  >
+                                    容器
+                                  </span>
+                                )}
                                 <span
                                   className="font-mono text-[11px] tabular-nums shrink-0"
                                   style={{ color: 'var(--text-muted)' }}
@@ -403,6 +427,33 @@ export function TopToolbar({
             </div>
           )}
         </div>
+
+        {/* Engine Mode Badge in Workspace IDE mode */}
+        {!isLaunchpad && currentProject && (
+          <span
+            data-testid="workspace-engine-badge"
+            className="hidden lg:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium shrink-0"
+            style={{
+              backgroundColor: isContainerProject ? 'var(--status-success-bg)' : 'var(--bg-subtle)',
+              borderColor: isContainerProject
+                ? 'var(--status-success-border)'
+                : 'var(--border-subtle)',
+              color: isContainerProject ? 'var(--status-success)' : 'var(--text-secondary)',
+            }}
+          >
+            {isContainerProject ? (
+              <>
+                <Box className="w-3 h-3 shrink-0" />
+                <span>云端容器</span>
+              </>
+            ) : (
+              <>
+                <Globe className="w-3 h-3 shrink-0" />
+                <span>浏览器沙箱</span>
+              </>
+            )}
+          </span>
+        )}
       </div>
 
       {/* Center: Segmented View Control (Workspace IDE mode only) */}
@@ -451,6 +502,15 @@ export function TopToolbar({
 
       {/* Right Controls */}
       <div className="flex items-center gap-2 shrink-0">
+        {/* Global Container Pool Popover (shown when Docker sandbox engine is online) */}
+        {systemConfig?.containerSandboxAvailable && (
+          <SandboxPoolPopover
+            currentProjectId={currentProject?.id}
+            onSelectProject={onSelectProject}
+            onPoolMutated={onPoolMutated}
+          />
+        )}
+
         {/* Launchpad Mode Quick Example Action */}
         {isLaunchpad && featuredExample && (
           <button

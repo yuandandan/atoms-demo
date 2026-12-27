@@ -84,13 +84,18 @@ jobs:
           PORT="${SSH_PORT:-22}"
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15"
           sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" \
-            "mkdir -p /data/apps/atoms-demo/data/uploads"
+            "mkdir -p /data/apps/atoms-demo/data/uploads /data/apps/atoms-demo/sandboxes /data/apps/atoms-demo/docker-sandbox"
           sshpass -e scp ${SSH_OPTS} -P "${PORT}" \
             atoms-demo-image.tar.gz \
             docker-compose.yml \
             nginx.conf \
             "${SSH_USER}@${SSH_HOST}:/data/apps/atoms-demo/"
-          echo "镜像包与配置文件已上传至 /data/apps/atoms-demo/"
+          sshpass -e scp ${SSH_OPTS} -P "${PORT}" \
+            docker/sandbox/Dockerfile \
+            docker/sandbox/package.json \
+            docker/sandbox/entrypoint.sh \
+            "${SSH_USER}@${SSH_HOST}:/data/apps/atoms-demo/docker-sandbox/"
+          echo "镜像包、沙箱构建上下文与配置文件已上传至 /data/apps/atoms-demo/"
 
       - name: Write remote .env and deploy container
         env:
@@ -129,6 +134,17 @@ jobs:
           sshpass -e ssh ${SSH_OPTS} -p "${PORT}" "${SSH_USER}@${SSH_HOST}" 'bash -s' <<'REMOTE_EOF'
           set -euo pipefail
           cd /data/apps/atoms-demo
+
+          echo "[deploy] Checking sandbox base image atoms-sandbox-base:latest..."
+          SANDBOX_HASH="$(sha256sum docker-sandbox/Dockerfile docker-sandbox/package.json docker-sandbox/entrypoint.sh | sha256sum | awk '{print $1}')"
+          PREV_HASH="$(cat docker-sandbox/.build-hash 2>/dev/null || true)"
+          if ! docker image inspect atoms-sandbox-base:latest >/dev/null 2>&1 || [ "${SANDBOX_HASH}" != "${PREV_HASH}" ]; then
+            echo "[deploy] Building atoms-sandbox-base:latest..."
+            docker build -t atoms-sandbox-base:latest ./docker-sandbox
+            printf '%s' "${SANDBOX_HASH}" > docker-sandbox/.build-hash
+          else
+            echo "[deploy] atoms-sandbox-base:latest is up to date."
+          fi
 
           echo "[deploy] Loading Docker image..."
           gunzip -c atoms-demo-image.tar.gz | docker load

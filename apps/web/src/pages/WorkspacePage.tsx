@@ -3,6 +3,7 @@ import type {
   ChatRequest,
   ContextUsageInfo,
   PreviewErrorInfo,
+  SandboxMode,
   SseEvent,
   SystemConfigInfo,
 } from '@atoms-demo/shared';
@@ -18,8 +19,10 @@ import {
   TopToolbar,
   type VersionSummary,
 } from '../components/layout/TopToolbar';
+import { ContainerPreviewPane } from '../components/preview/ContainerPreviewPane';
 import { PreviewPane } from '../components/preview/PreviewPane';
 import { PublishModal } from '../components/publish/PublishModal';
+import { TerminalPane } from '../components/sandbox/TerminalPane';
 import { getOwnerToken } from '../lib/owner-token';
 import { streamChat } from '../lib/sse';
 import { trpc } from '../lib/trpc';
@@ -30,6 +33,7 @@ interface LoadedProject {
   id: string;
   name: string;
   description: string;
+  sandboxMode: SandboxMode;
   currentVersion: number;
   isExample: boolean;
   recordCount: number;
@@ -52,6 +56,7 @@ export function WorkspacePage() {
 
   const {
     activeTab,
+    setActiveTab,
     files,
     setFiles,
     upsertFile,
@@ -61,6 +66,7 @@ export function WorkspacePage() {
     selectedElement,
     setSelectedElement,
     clearPreviewErrors,
+    bumpPreviewNonce,
     streaming,
     startStreaming,
     setStreamingRunMeta,
@@ -126,6 +132,7 @@ export function WorkspacePage() {
         id: data.id,
         name: data.name,
         description: data.description,
+        sandboxMode: data.sandboxMode,
         currentVersion: data.currentVersion,
         isExample: data.isExample,
         recordCount: data.recordCount,
@@ -138,8 +145,14 @@ export function WorkspacePage() {
       setFiles(data.files, true);
       setPreviewingVersion(null);
       clearPreviewErrors();
+      if (
+        data.sandboxMode !== 'container' &&
+        useWorkspaceStore.getState().activeTab === 'terminal'
+      ) {
+        setActiveTab('preview');
+      }
     },
-    [ownerToken, setFiles, setPreviewingVersion, clearPreviewErrors],
+    [ownerToken, setFiles, setPreviewingVersion, clearPreviewErrors, setActiveTab],
   );
 
   // Fetch server model & system configuration (read-only, zero secrets)
@@ -520,7 +533,11 @@ export function WorkspacePage() {
     void executeChat(req);
   }
 
-  async function handleLaunchFromLaunchpad(prompt: string, stagedFiles: File[]) {
+  async function handleLaunchFromLaunchpad(
+    prompt: string,
+    stagedFiles: File[],
+    sandboxMode: SandboxMode,
+  ) {
     if (launchingProject) return;
     setLaunchingProject(true);
     try {
@@ -530,6 +547,7 @@ export function WorkspacePage() {
         const created = await trpc.project.create.mutate({
           ownerToken,
           name: '未命名应用',
+          sandboxMode,
         });
         targetProjectId = created.id;
         await loadProject(targetProjectId);
@@ -660,6 +678,7 @@ export function WorkspacePage() {
         onPreviewVersion={(v) => void handlePreviewVersion(v)}
         onRollbackVersion={handleRollbackVersion}
         onOpenPublish={() => setPublishOpen(true)}
+        onPoolMutated={() => bumpPreviewNonce()}
       />
 
       {isLaunchpadMode ? (
@@ -732,21 +751,32 @@ export function WorkspacePage() {
             />
           </div>
 
-          {/* Right Pane: Preview / Code / Database */}
+          {/* Right Pane: Preview / Code / Database / Terminal */}
           <div className="flex-1 h-full min-w-0 overflow-hidden relative">
             {isDragging && <div className="absolute inset-0 z-30" />}
 
             <div className={activeTab === 'preview' ? 'h-full' : 'hidden'}>
-              <PreviewPane
-                projectId={currentProject.id}
-                files={files}
-                deploymentSlug={currentProject.deployment?.slug ?? null}
-                isInitialTemplate={isInitialTemplate}
-                onResolveError={handleResolveError}
-                onExitVersionPreview={() => void handlePreviewVersion(null)}
-                onRollbackVersion={(v) => void handleRollbackVersion(v)}
-                onDbMutated={() => void refreshDbCount(currentProject.id)}
-              />
+              {currentProject.sandboxMode === 'container' ? (
+                <ContainerPreviewPane
+                  projectId={currentProject.id}
+                  isInitialTemplate={isInitialTemplate}
+                  onResolveError={handleResolveError}
+                  onExitVersionPreview={() => void handlePreviewVersion(null)}
+                  onRollbackVersion={(v) => void handleRollbackVersion(v)}
+                  onDbMutated={() => void refreshDbCount(currentProject.id)}
+                />
+              ) : (
+                <PreviewPane
+                  projectId={currentProject.id}
+                  files={files}
+                  deploymentSlug={currentProject.deployment?.slug ?? null}
+                  isInitialTemplate={isInitialTemplate}
+                  onResolveError={handleResolveError}
+                  onExitVersionPreview={() => void handlePreviewVersion(null)}
+                  onRollbackVersion={(v) => void handleRollbackVersion(v)}
+                  onDbMutated={() => void refreshDbCount(currentProject.id)}
+                />
+              )}
             </div>
 
             {activeTab === 'code' && (
@@ -762,6 +792,13 @@ export function WorkspacePage() {
               <DatabasePane
                 projectId={currentProject.id}
                 onRecordsChanged={() => void refreshDbCount(currentProject.id)}
+              />
+            )}
+
+            {activeTab === 'terminal' && currentProject.sandboxMode === 'container' && (
+              <TerminalPane
+                projectId={currentProject.id}
+                onStatusChanged={() => bumpPreviewNonce()}
               />
             )}
           </div>

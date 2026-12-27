@@ -13,6 +13,7 @@ model Project {
   name                  String
   description           String           @default("")
   template              String           @default("react-tailwind-db")
+  sandboxMode           String           @default("browser") @map("sandbox_mode")
   filesJson             String           @map("files_json")
   currentVersion        Int              @default(1) @map("current_version")
   isExample             Boolean          @default(false) @map("is_example")

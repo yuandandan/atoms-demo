@@ -1,4 +1,4 @@
-import type { FileMap } from '@atoms-demo/shared';
+import type { FileMap, SandboxMode } from '@atoms-demo/shared';
 import { nanoid } from 'nanoid';
 import { EXAMPLE_PROJECTS, createStarterFiles } from '../agent/template.js';
 import { env } from '../config.js';
@@ -143,7 +143,11 @@ export async function ensureExampleProjectsSeeded() {
   }
 }
 
-export async function createBlankProject(ownerToken: string, name?: string) {
+export async function createBlankProject(
+  ownerToken: string,
+  name?: string,
+  sandboxMode: SandboxMode = 'browser',
+) {
   const files = createStarterFiles();
   const projectName = name?.trim() || '未命名应用';
 
@@ -154,6 +158,7 @@ export async function createBlankProject(ownerToken: string, name?: string) {
         name: projectName,
         description: '',
         template: 'react-tailwind-db',
+        sandboxMode,
         filesJson: JSON.stringify(files),
         currentVersion: 1,
         isExample: false,
@@ -207,6 +212,7 @@ export async function forkProjectForOwner(
         name: newName,
         description: source.description,
         template: source.template,
+        sandboxMode: source.sandboxMode,
         filesJson: JSON.stringify(filesToUse),
         currentVersion: source.currentVersion,
         isExample: false,

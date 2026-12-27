@@ -5,13 +5,14 @@ import {
   type PreviewErrorInfo,
   REASONING_EFFORTS,
   type ReasoningEffort,
+  type SandboxMode,
   type SelectedElementInfo,
   type SystemConfigInfo,
   type ToolStepDetail,
 } from '@atoms-demo/shared';
 import { create } from 'zustand';
 
-export type WorkspaceTab = 'preview' | 'code' | 'database';
+export type WorkspaceTab = 'preview' | 'code' | 'database' | 'terminal';
 export type ViewportSize = 'desktop' | 'tablet' | 'mobile';
 export type ThemeMode = 'light' | 'dark';
 
@@ -48,6 +49,15 @@ const INITIAL_STREAMING: StreamingState = {
 };
 
 const REASONING_EFFORT_STORAGE_KEY = 'atoms_demo_reasoning_effort';
+const SANDBOX_MODE_STORAGE_KEY = 'atoms_demo_sandbox_mode';
+
+function readStoredSandboxMode(): SandboxMode {
+  try {
+    return localStorage.getItem(SANDBOX_MODE_STORAGE_KEY) === 'container' ? 'container' : 'browser';
+  } catch {
+    return 'browser';
+  }
+}
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -92,6 +102,7 @@ interface WorkspaceStore {
   previewNonce: number;
   systemConfig: SystemConfigInfo | null;
   reasoningEffort: ReasoningEffort;
+  preferredSandboxMode: SandboxMode;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -109,6 +120,7 @@ interface WorkspaceStore {
   bumpPreviewNonce: () => void;
   setSystemConfig: (config: SystemConfigInfo) => void;
   setReasoningEffort: (effort: ReasoningEffort) => void;
+  setPreferredSandboxMode: (mode: SandboxMode) => void;
 
   startStreaming: (userPrompt: string, attachments?: ChatAttachment[]) => void;
   setStreamingRunMeta: (runId: string, model?: string, startedAt?: string) => void;
@@ -146,6 +158,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   previewNonce: 0,
   systemConfig: null,
   reasoningEffort: readStoredReasoningEffort() ?? 'high',
+  preferredSandboxMode: readStoredSandboxMode(),
 
   setTheme: (theme) => {
     try {
@@ -231,9 +244,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   setSystemConfig: (systemConfig) =>
     set((state) => {
       const stored = readStoredReasoningEffort();
+      const nextSandboxMode = systemConfig.containerSandboxAvailable
+        ? state.preferredSandboxMode
+        : 'browser';
       return {
         systemConfig,
         reasoningEffort: stored ?? systemConfig.defaultReasoningEffort ?? state.reasoningEffort,
+        preferredSandboxMode: nextSandboxMode,
       };
     }),
 
@@ -244,6 +261,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
       // ignore storage errors
     }
     set({ reasoningEffort });
+  },
+
+  setPreferredSandboxMode: (preferredSandboxMode) => {
+    try {
+      localStorage.setItem(SANDBOX_MODE_STORAGE_KEY, preferredSandboxMode);
+    } catch {
+      // ignore storage errors
+    }
+    set({ preferredSandboxMode });
   },
 
   startStreaming: (userPrompt, attachments = []) => {

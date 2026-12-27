@@ -12,6 +12,7 @@ import { nanoid } from 'nanoid';
 import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logError, logInfo } from '../middleware/logger.js';
+import { sandboxManager } from '../sandbox/index.js';
 import { readUploadedImageByUrl } from '../services/upload-service.js';
 import {
   buildSystemPromptWithSummary,
@@ -20,7 +21,11 @@ import {
   maybeAutoCompactProject,
 } from './context-manager.js';
 import { getDeepSeekModel } from './llm.js';
-import { ENGINEER_SYSTEM_PROMPT, PLANNER_SYSTEM_PROMPT } from './prompts.js';
+import {
+  CONTAINER_ENGINEER_ADDON,
+  ENGINEER_SYSTEM_PROMPT,
+  PLANNER_SYSTEM_PROMPT,
+} from './prompts.js';
 import { type VfsWorkspace, createVfsTools } from './tools.js';
 
 function isDefaultProjectName(name: string): boolean {
@@ -274,6 +279,22 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     changedFiles: new Set<string>(),
   };
 
+  const isContainerMode = project.sandboxMode === 'container';
+  let containerReady = false;
+  // Warm up / wake container concurrently while Planner runs so Engineer has zero wait time
+  const containerWarmupPromise: Promise<void> = isContainerMode
+    ? sandboxManager
+        .isContainerSandboxAvailable()
+        .then(async (available) => {
+          if (!available) return;
+          await sandboxManager.dockerProvider.ensureRunning(projectId, workspace.files);
+          containerReady = true;
+        })
+        .catch((err) => {
+          logError('sandbox_warmup_failed', err, { projectId });
+        })
+    : Promise.resolve();
+
   const attachmentImageParts = await loadAttachmentImageParts(request.attachments);
   const userPromptWithContext = buildUserContextPrompt(request, effectiveUserMessage);
 
@@ -475,6 +496,9 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       return;
     }
 
+    // Ensure container is awake and synced before Engineer edits or executes commands
+    await containerWarmupPromise;
+
     // ==========================================================
     // Stage 2: Engineer (Multi-Step VFS Tool Calling Loop)
     // ==========================================================
@@ -484,7 +508,9 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       label:
         request.mode === 'resolve'
           ? 'Engineer 正在诊断报错并实施定向修复...'
-          : 'Engineer 正在编写多文件代码并接入云端数据...',
+          : isContainerMode && containerReady
+            ? 'Engineer 正在云端容器编写多文件代码并进行编译自检...'
+            : 'Engineer 正在编写多文件代码并接入云端数据...',
     });
 
     const tools = createVfsTools(workspace, {
@@ -549,19 +575,40 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           detail: info.detail,
         });
       },
-      onFileUpsert: (filePath, content) => {
+      onFileUpsert: async (filePath, content) => {
+        if (isContainerMode && containerReady) {
+          await sandboxManager.dockerProvider
+            .upsertFile(projectId, filePath, content)
+            .catch((err) => logError('sandbox_upsert_sync_failed', err, { projectId, filePath }));
+        }
         emit({ type: 'file_upsert', path: filePath, content });
       },
-      onFileDelete: (filePath) => {
+      onFileDelete: async (filePath) => {
+        if (isContainerMode && containerReady) {
+          await sandboxManager.dockerProvider
+            .deleteFile(projectId, filePath)
+            .catch((err) => logError('sandbox_delete_sync_failed', err, { projectId, filePath }));
+        }
         emit({ type: 'file_delete', path: filePath });
       },
+      execCommand:
+        isContainerMode && containerReady
+          ? (command) => sandboxManager.dockerProvider.exec(projectId, command)
+          : undefined,
     });
+
+    const engineerSystemPrompt =
+      isContainerMode && containerReady
+        ? `${ENGINEER_SYSTEM_PROMPT}${CONTAINER_ENGINEER_ADDON}`
+        : ENGINEER_SYSTEM_PROMPT;
 
     const engineerUserText = [
       `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}`,
       plannerText ? `\nArchitect Plan from Planner:\n${plannerText}` : '',
       `\nUser Request:\n${userPromptWithContext}`,
-      '\nNow execute the required file edits using the tools and then provide a concise summary.',
+      isContainerMode && containerReady
+        ? '\nNow execute the required file edits using the tools, then run `runCommand({ command: "npx tsc --noEmit" })` inside the container to verify zero TypeScript errors, and finally provide a concise summary.'
+        : '\nNow execute the required file edits using the tools and then provide a concise summary.',
     ]
       .filter(Boolean)
       .join('\n');
@@ -578,7 +625,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     const engineerStream = streamText({
       model,
       system: buildSystemPromptWithSummary(
-        ENGINEER_SYSTEM_PROMPT,
+        engineerSystemPrompt,
         activeContextSummary,
         activeCompactedCount,
       ),

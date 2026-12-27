@@ -3,9 +3,11 @@ import {
   PROTECTED_FILES,
   REASONING_EFFORTS,
   type ReasoningEffort,
+  type SandboxMode,
   VFS_LIMITS,
   isValidCollectionName,
   normalizeVfsPath,
+  sandboxModeSchema,
 } from '@atoms-demo/shared';
 import { TRPCError, initTRPC } from '@trpc/server';
 import { z } from 'zod';
@@ -23,6 +25,7 @@ import {
   parseStringArrayJson,
   prisma,
 } from '../db.js';
+import { getSandboxPolicyLimits, sandboxManager } from '../sandbox/index.js';
 import {
   createBlankProject,
   ensureWritableProject,
@@ -38,7 +41,7 @@ const ownerTokenSchema = z.string().min(4).max(128);
 
 export const appRouter = router({
   system: router({
-    info: publicProcedure.query(() => ({
+    info: publicProcedure.query(async () => ({
       provider: 'DeepSeek',
       model: env.deepseekModel,
       twoStagePlanner: true,
@@ -49,6 +52,8 @@ export const appRouter = router({
       contextWindowTokens: env.contextWindowTokens,
       defaultReasoningEffort: env.defaultReasoningEffort,
       supportedReasoningEfforts: [...REASONING_EFFORTS],
+      containerSandboxAvailable: await sandboxManager.isContainerSandboxAvailable(),
+      sandboxLimits: getSandboxPolicyLimits(),
     })),
   }),
 
@@ -65,6 +70,7 @@ export const appRouter = router({
             id: true,
             name: true,
             description: true,
+            sandboxMode: true,
             currentVersion: true,
             isExample: true,
             createdAt: true,
@@ -89,6 +95,7 @@ export const appRouter = router({
           id: p.id,
           name: p.name,
           description: p.description,
+          sandboxMode: (p.sandboxMode === 'container' ? 'container' : 'browser') as SandboxMode,
           currentVersion: p.currentVersion,
           isExample: p.isExample,
           createdAt: p.createdAt.toISOString(),
@@ -149,6 +156,9 @@ export const appRouter = router({
           name: project.name,
           description: project.description,
           template: project.template,
+          sandboxMode: (project.sandboxMode === 'container'
+            ? 'container'
+            : 'browser') as SandboxMode,
           files,
           currentVersion: project.currentVersion,
           isExample: project.isExample,
@@ -198,13 +208,27 @@ export const appRouter = router({
         z.object({
           ownerToken: ownerTokenSchema,
           name: z.string().min(1).max(80).optional(),
+          sandboxMode: sandboxModeSchema.default('browser'),
         }),
       )
       .mutation(async ({ input }) => {
-        const created = await createBlankProject(input.ownerToken, input.name);
+        if (input.sandboxMode === 'container') {
+          const available = await sandboxManager.isContainerSandboxAvailable();
+          if (!available) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message:
+                '当前运行环境未检测到 Docker 容器引擎，请改用浏览器沙箱或部署至云端服务器体验。',
+            });
+          }
+        }
+        const created = await createBlankProject(input.ownerToken, input.name, input.sandboxMode);
         return {
           id: created.id,
           name: created.name,
+          sandboxMode: (created.sandboxMode === 'container'
+            ? 'container'
+            : 'browser') as SandboxMode,
           currentVersion: created.currentVersion,
         };
       }),
@@ -245,6 +269,9 @@ export const appRouter = router({
           });
         }
         await prisma.project.delete({ where: { id: input.projectId } });
+        if (existing.sandboxMode === 'container') {
+          await sandboxManager.dockerProvider.destroy(input.projectId, true).catch(() => {});
+        }
         return { ok: true };
       }),
 
@@ -348,6 +375,10 @@ export const appRouter = router({
             },
           });
         });
+
+        if (project.sandboxMode === 'container') {
+          await sandboxManager.dockerProvider.syncFiles(project.id, nextFiles).catch(() => {});
+        }
 
         return {
           projectId: project.id,
@@ -493,6 +524,10 @@ export const appRouter = router({
             },
           });
         });
+
+        if (project.sandboxMode === 'container') {
+          await sandboxManager.dockerProvider.syncFiles(project.id, targetFiles).catch(() => {});
+        }
 
         return {
           projectId: project.id,
@@ -690,6 +725,188 @@ export const appRouter = router({
         });
         return { deleted: res.count };
       }),
+  }),
+
+  sandbox: router({
+    status: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          includeStats: z.boolean().optional().default(true),
+        }),
+      )
+      .query(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        const mode: SandboxMode = project.sandboxMode === 'container' ? 'container' : 'browser';
+        const state = await sandboxManager
+          .getProvider(mode)
+          .getStatus(project.id, input.includeStats);
+        return {
+          ...state,
+          projectName: project.name,
+        };
+      }),
+
+    start: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema.optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true, filesJson: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return sandboxManager.browserProvider.getStatus(project.id);
+        }
+        const available = await sandboxManager.isContainerSandboxAvailable();
+        if (!available) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Docker 容器沙箱引擎当前不可用',
+          });
+        }
+        try {
+          const files = parseFilesJson(project.filesJson);
+          const state = await sandboxManager.dockerProvider.ensureRunning(project.id, files);
+          return { ...state, projectName: project.name };
+        } catch (err) {
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: err instanceof Error ? err.message : '容器启动失败',
+          });
+        }
+      }),
+
+    pause: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema.optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return sandboxManager.browserProvider.getStatus(project.id);
+        }
+        const state = await sandboxManager.dockerProvider.pause(project.id);
+        return { ...state, projectName: project.name };
+      }),
+
+    stop: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema.optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return sandboxManager.browserProvider.getStatus(project.id);
+        }
+        const state = await sandboxManager.dockerProvider.stop(project.id);
+        return { ...state, projectName: project.name };
+      }),
+
+    restart: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema.optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true, filesJson: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return sandboxManager.browserProvider.getStatus(project.id);
+        }
+        const files = parseFilesJson(project.filesJson);
+        const state = await sandboxManager.dockerProvider.restart(project.id, files);
+        return { ...state, projectName: project.name };
+      }),
+
+    destroy: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          ownerToken: ownerTokenSchema.optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, name: true, sandboxMode: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return sandboxManager.browserProvider.getStatus(project.id);
+        }
+        const state = await sandboxManager.dockerProvider.destroy(project.id, false);
+        return { ...state, projectName: project.name };
+      }),
+
+    logs: publicProcedure
+      .input(
+        z.object({
+          projectId: z.string().min(1),
+          tail: z.number().int().min(10).max(500).optional().default(180),
+        }),
+      )
+      .query(async ({ input }) => {
+        const project = await prisma.project.findUnique({
+          where: { id: input.projectId },
+          select: { id: true, sandboxMode: true },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Project not found' });
+        }
+        if (project.sandboxMode !== 'container') {
+          return { logs: '', status: 'running' as const };
+        }
+        const [logs, state] = await Promise.all([
+          sandboxManager.dockerProvider.getLogs(project.id, input.tail),
+          sandboxManager.dockerProvider.getStatus(project.id, false),
+        ]);
+        return { logs, status: state.status };
+      }),
+
+    pool: publicProcedure.query(async () => {
+      return sandboxManager.dockerProvider.getPoolSummary();
+    }),
   }),
 });
 

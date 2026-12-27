@@ -7,9 +7,13 @@
 ## 核心特性
 
 - **免登录匿名隔离 & 预置高颜值示例项目**：首次打开自动分配浏览器持久化 `owner_token`，内置 2 个自带真实云端初始数据的多文件示例应用（**Kōhī 精品咖啡馆预约系统**、**Pulse 敏捷任务看板**）；访客在示例项目发消息、改代码或发布时自动**静默 Fork** 至个人工作区，零污染原示例。
+- **双引擎沙箱架构（浏览器 Sandpack + 后端 Docker 隔离容器）**：
+  - **浏览器沙箱（`browser`）**：客户端 Sandpack 无头打包，极速启动、零服务器算力消耗，适合纯前端原型、内置示例与高配额试玩。
+  - **云端容器（`container`）**：通过零原生依赖的 Unix Socket Docker Engine 客户端动态调度独立 Linux 容器（预热 `atoms-sandbox-base:latest` 镜像 + `/workspace/node_modules` 软链挂载，2–3 秒冷启），具备硬隔离配额（`0.5 vCPU / 256MB RAM / 384MB Swap / 64 PIDs / CapDrop=ALL / no-new-privileges`）、同源 HTTPS 反向代理 `/sandbox/:projectId/*`（含 Vite HMR WebSocket 透明隧道）、Agent 第 7 工具 **`runCommand`** 真实 `npx tsc --noEmit` 编译自检、右侧 **`Terminal`** 实时终端日志面板与全局 **「容器池」** 监控弹窗。
+  - **四态生命周期 + 全局并发 LRU 治理**：闲置 3 分钟自动 `docker pause`（0% CPU，毫秒唤醒）→ 5 分钟自动 `docker stop`（释放 100% 内存，保留卷与 DB 快照）→ 30 分钟自动 `docker rm` 回收；当活跃容器数（`running + paused`）达到并发上限（默认 `2`）时，自动按 `lastActiveAt` 执行 **LRU 休眠驱逐**释放内存，守护低配宿主机零 OOM。
 - **两阶段服务端 Agent 引擎 + AG-UI 风格 SSE 事件流**：
-  - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS + 搜图工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
-  - **6 个内置工具**：5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）+ 1 个真实图库搜索工具（`searchImages`）：拦截 `../` 路径穿越、禁止篡改受保护底座文件（`src/lib/preview-bridge.ts`、`src/lib/db.ts`）、禁止删除入口文件、单文件 ≤ 100KB、总文件数 ≤ 50。
+  - 新建项目或较大需求自动经过 **Planner（产品与数据架构拆解）→ Engineer（多步 VFS + 搜图 + 容器命令工具调用循环）**；简单微调、点选修改或 `Resolve` 修错自动跳过 Planner 直入 Engineer 提速。
+  - **7 个内置工具**：5 个带严格安全边界的虚拟文件系统工具（`listFiles` / `readFile` / `writeFile` / `replaceInFile` / `deleteFile`）+ 1 个真实图库搜索工具（`searchImages`）+ 1 个容器模式专属安全白名单命令工具（`runCommand`，无 Shell 注入风险，超时 30s、输出截断 4KB，支持 `npx tsc --noEmit` 真实编译自检）。
   - **多模态图片上传交互**：聊天框支持点击选图、`Cmd/Ctrl+V` 粘贴剪贴板图片与拖拽上传（支持 PNG/JPG/WebP/GIF，单张 ≤ 5MB，最多 4 张），支持带图空文本发送、消息气泡内缩略图 + Lightbox 大图预览与刷新持久还原；图片通过 `POST /api/uploads` 落盘，同时注入 Planner / Engineer 多模态上下文，并经宿主 `postMessage` 桥接支持将用户上传图片直接安全嵌入 Sandpack 预览与 `/share/:slug` 页面。
   - **开箱即用 `searchImages` 真实配图工具**：配置 `UNSPLASH_ACCESS_KEY` 或 `PEXELS_API_KEY` 时自动走对应官方图库 API；零配置无 Key 时自动无感降级至免费稳定的 Wikimedia Commons 高清摄影搜索，执行轨迹中可展开缩略图画廊并一键复制链接，彻底杜绝 AI 编造 404 裂图。
   - **模型推理强度（Reasoning Effort）可配可切**：支持 `none`（关闭思考最快）/ `low`（轻量思考）/ `medium`（均衡思考）/ `high`（深度思考）四档，后端通过自定义 fetch 注入 OpenAI-Compatible `reasoning_effort` 参数真实生效于 Planner 与 Engineer，前端模型徽章处一键切换并持久化至 `localStorage`。
@@ -28,45 +32,63 @@
 
 ---
 
+## 双引擎沙箱对比与生产级资源治理
+
+| 维度 | 浏览器沙箱 (`browser`) | 云端容器 (`container`) |
+| --- | --- | --- |
+| **执行内核** | 客户端 Sandpack 无头打包 | 独立 Docker Linux 容器（`node:20-alpine` + Vite 6 + TypeScript） |
+| **冷启动速度** | 毫秒级（纯浏览器内） | **2–3 秒**（预热基础镜像 + `/opt/sandbox-deps/node_modules` 软链复用） |
+| **服务端算力与隔离** | 零服务器算力 | `0.5 vCPU` · `256MB RAM` (`384MB Swap`) · `64 PIDs` · `CapDrop: ALL` · `no-new-privileges` |
+| **Agent 编译自检** | 浏览器运行时错误捕获 | 真实容器内 **`runCommand`** 执行 `npx tsc --noEmit`，有错自动修复 |
+| **预览与热更新** | 跨源 iframe + `postMessage` 桥接 | 同源 HTTPS 反向代理 `/sandbox/:projectId/*` + Vite HMR WebSocket 隧道 |
+| **空闲回收与并发治理** | 无需回收 | **四态状态机**：`3m pause` (0% CPU) → `5m stop` (释放 100% 内存) → `30m rm`；全局上限 2 容器 **LRU 自动休眠** |
+
+---
+
 ## 整体架构图
 
 ```mermaid
 flowchart LR
   subgraph Browser["前端工作台 (Vite + React 19 + Tailwind v4)"]
-    Chat["左栏：Chat & Planner/Engineer 步骤流"]
-    Workbench["右栏：Preview / Code / Database"]
-    Sandpack["Sandpack 无头多文件打包引擎"]
-    Bridge["Preview Bridge (错误采集 / 点选 / DB 同源代理)"]
+    Chat["左栏：Chat & Planner/Engineer 执行轨迹"]
+    Workbench["右栏：Preview / Code / Database / Terminal"]
+    Sandpack["浏览器沙箱 (Sandpack)"]
+    ContainerFrame["云端容器预览 (/sandbox/:id/ + HMR)"]
+    PoolUI["全局容器池监控 Popover"]
     Store["Zustand 状态中心"]
 
     Chat <--> Store
     Workbench <--> Store
     Store --> Sandpack
-    Sandpack <--> Bridge
-    Bridge -- "postMessage" --> Workbench
+    Store --> ContainerFrame
   end
 
   subgraph Server["后端服务 (Hono + tRPC v11 + Vercel AI SDK)"]
-    Trpc["tRPC API (project / version / deployment / appData)"]
+    Trpc["tRPC API (project / version / deployment / appData / sandbox)"]
     ChatSSE["POST /api/chat (SSE 流 + IP 限流)"]
-    Orchestrator["两阶段 Agent 编排 (Planner -> Engineer)"]
-    VFS["服务端内存 VFS + 路径安全校验"]
+    Orchestrator["两阶段 Agent 编排 (Planner -> Engineer + runCommand)"]
+    Proxy["同源反代 /sandbox/:id/* (HTTP + WS Upgrade)"]
+    Scheduler["DockerSandboxProvider (Unix Socket + 4态 Reaper + LRU)"]
     AppData["REST /api/app-data/:projectId/:collection"]
 
     ChatSSE --> Orchestrator
-    Orchestrator <--> VFS
+    Orchestrator <--> Scheduler
+    Trpc <--> Scheduler
+    Proxy <--> Scheduler
   end
 
-  subgraph Infra["持久化与模型"]
+  subgraph Infra["容器集群与持久化"]
+    Docker["Docker Engine (atoms-sandbox-net · 0.5C/256MB/64PIDs)"]
     SQLite[("SQLite + Prisma 6 (5 张核心表)")]
     LLM["OpenAI-Compatible LLM (DeepSeek)"]
   end
 
   Chat -- "SSE 事件流" --> ChatSSE
   Workbench -- "tRPC HTTP" --> Trpc
-  Bridge -- "同源代理读写" --> AppData
+  ContainerFrame -- "HTTPS + WS HMR" --> Proxy
+  Proxy -- "内网反代 :5173" --> Docker
+  Scheduler -- "/var/run/docker.sock" --> Docker
   Orchestrator <--> LLM
-  VFS -- "回合结束原子事务落库" --> SQLite
   Trpc <--> SQLite
   AppData <--> SQLite
 ```

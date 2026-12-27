@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type http from 'node:http';
 import path from 'node:path';
 import { REASONING_EFFORTS } from '@atoms-demo/shared';
 import { serve } from '@hono/node-server';
@@ -12,7 +13,9 @@ import { logError, logInfo, requestLogger } from './middleware/logger.js';
 import { appRouter } from './routers/index.js';
 import { appDataRoutes } from './routes/app-data.js';
 import { chatRoutes } from './routes/chat.js';
+import { attachSandboxUpgradeHandler, sandboxProxyRoutes } from './routes/sandbox-proxy.js';
 import { uploadRoutes } from './routes/uploads.js';
+import { getSandboxPolicyLimits, sandboxManager } from './sandbox/index.js';
 import { ensureExampleProjectsSeeded } from './services/project-service.js';
 
 export type { AppRouter } from './routers/index.js';
@@ -31,7 +34,8 @@ app.use(
 
 app.use('*', requestLogger);
 
-app.get('/api/config', (c) => {
+app.get('/api/config', async (c) => {
+  const containerSandboxAvailable = await sandboxManager.isContainerSandboxAvailable();
   return c.json({
     provider: 'DeepSeek',
     model: env.deepseekModel,
@@ -43,6 +47,8 @@ app.get('/api/config', (c) => {
     contextWindowTokens: env.contextWindowTokens,
     defaultReasoningEffort: env.defaultReasoningEffort,
     supportedReasoningEfforts: [...REASONING_EFFORTS],
+    containerSandboxAvailable,
+    sandboxLimits: getSandboxPolicyLimits(),
   });
 });
 
@@ -74,6 +80,7 @@ app.use(
 app.route('/api/app-data', appDataRoutes);
 app.route('/api/chat', chatRoutes);
 app.route('/api/uploads', uploadRoutes);
+app.route('/sandbox', sandboxProxyRoutes);
 
 const staticIndexPath = path.join(env.staticDir, 'index.html');
 const hasStaticBundle = fs.existsSync(staticIndexPath);
@@ -87,7 +94,9 @@ if (hasStaticBundle) {
       reqPath === '/api' ||
       reqPath.startsWith('/api/') ||
       reqPath === '/trpc' ||
-      reqPath.startsWith('/trpc/')
+      reqPath.startsWith('/trpc/') ||
+      reqPath === '/sandbox' ||
+      reqPath.startsWith('/sandbox/')
     ) {
       return next();
     }
@@ -119,8 +128,10 @@ app.onError((err, c) => {
 
 async function bootstrap() {
   await ensureExampleProjectsSeeded();
+  await sandboxManager.init();
+  const containerSandboxAvailable = await sandboxManager.isContainerSandboxAvailable();
 
-  serve(
+  const server = serve(
     {
       fetch: app.fetch,
       port: env.port,
@@ -132,9 +143,12 @@ async function bootstrap() {
         agentMaxSteps: env.agentMaxSteps,
         agentTimeoutMs: env.agentTimeoutMs,
         staticServing: hasStaticBundle,
+        containerSandboxAvailable,
       });
     },
   );
+
+  attachSandboxUpgradeHandler(server as http.Server);
 }
 
 bootstrap().catch((err) => {

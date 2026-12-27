@@ -30,6 +30,81 @@ export const REASONING_EFFORTS = ['none', 'low', 'medium', 'high'] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
+export const SANDBOX_MODES = ['browser', 'container'] as const;
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+export const sandboxModeSchema = z.enum(SANDBOX_MODES);
+
+export const CONTAINER_STATUSES = [
+  'creating',
+  'running',
+  'paused',
+  'stopped',
+  'destroyed',
+  'error',
+] as const;
+export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
+export const containerStatusSchema = z.enum(CONTAINER_STATUSES);
+
+export const sandboxResourceLimitsSchema = z.object({
+  memoryMb: z.number().int().positive(),
+  cpus: z.number().positive(),
+  pidsLimit: z.number().int().positive(),
+});
+
+export type SandboxResourceLimits = z.infer<typeof sandboxResourceLimitsSchema>;
+
+export const sandboxPolicyLimitsSchema = sandboxResourceLimitsSchema.extend({
+  maxRunning: z.number().int().positive(),
+  idlePauseAfterSec: z.number().int().positive(),
+  idleStopAfterSec: z.number().int().positive(),
+  idleDestroyAfterSec: z.number().int().positive(),
+});
+
+export type SandboxPolicyLimits = z.infer<typeof sandboxPolicyLimitsSchema>;
+
+export const sandboxStatsSchema = z.object({
+  cpuPercent: z.number().nonnegative(),
+  memoryMb: z.number().nonnegative(),
+  memoryLimitMb: z.number().positive(),
+  memoryPercent: z.number().nonnegative(),
+  pids: z.number().int().nonnegative(),
+});
+
+export type SandboxStats = z.infer<typeof sandboxStatsSchema>;
+
+export const sandboxStateInfoSchema = z.object({
+  projectId: z.string(),
+  projectName: z.string().optional(),
+  mode: sandboxModeSchema,
+  status: containerStatusSchema,
+  containerId: z.string().optional(),
+  containerName: z.string().optional(),
+  previewUrl: z.string().optional(),
+  createdAt: z.string().optional(),
+  lastActiveAt: z.string().optional(),
+  pausedAt: z.string().optional(),
+  stoppedAt: z.string().optional(),
+  idlePauseAfterSec: z.number().int().positive(),
+  idleStopAfterSec: z.number().int().positive(),
+  idleDestroyAfterSec: z.number().int().positive(),
+  limits: sandboxResourceLimitsSchema,
+  stats: sandboxStatsSchema.optional(),
+  error: z.string().optional(),
+});
+
+export type SandboxStateInfo = z.infer<typeof sandboxStateInfoSchema>;
+
+export const sandboxPoolSummarySchema = z.object({
+  dockerAvailable: z.boolean(),
+  maxRunning: z.number().int().positive(),
+  runningCount: z.number().int().nonnegative(),
+  pausedCount: z.number().int().nonnegative(),
+  stoppedCount: z.number().int().nonnegative(),
+  items: z.array(sandboxStateInfoSchema),
+});
+
+export type SandboxPoolSummary = z.infer<typeof sandboxPoolSummarySchema>;
+
 export interface ContextUsageBreakdown {
   systemAndFilesTokens: number;
   summaryTokens: number;
@@ -145,10 +220,14 @@ export const imageSearchResultSchema = z.object({
 export type ImageSearchResult = z.infer<typeof imageSearchResultSchema>;
 
 export const toolStepDetailSchema = z.object({
-  kind: z.enum(['images']).optional(),
+  kind: z.enum(['images', 'command']).optional(),
   query: z.string().optional(),
   provider: z.enum(['unsplash', 'pexels', 'wikimedia']).optional(),
   images: z.array(imageSearchResultSchema).optional(),
+  command: z.string().optional(),
+  exitCode: z.number().int().optional(),
+  output: z.string().optional(),
+  truncated: z.boolean().optional(),
   contentPreview: z.string().optional(),
   lineCount: z.number().optional(),
   isNew: z.boolean().optional(),
@@ -190,6 +269,8 @@ export interface SystemConfigInfo {
   contextWindowTokens: number;
   defaultReasoningEffort: ReasoningEffort;
   supportedReasoningEfforts: ReasoningEffort[];
+  containerSandboxAvailable: boolean;
+  sandboxLimits: SandboxPolicyLimits;
 }
 
 export const DEFAULT_IMAGE_ONLY_PROMPT = '请参考这张图片来设计和实现界面';

@@ -49,6 +49,8 @@ function getActionLabel(step: MessageStep): string {
       return '删除文件';
     case 'searchImages':
       return '搜索图片';
+    case 'runCommand':
+      return '执行命令';
     default:
       return step.toolName || '执行步骤';
   }
@@ -84,6 +86,8 @@ function StepTypeIcon({ step }: { step: MessageStep }) {
       return <FileX2 className={iconClass} style={style} />;
     case 'searchImages':
       return <ImageIcon className={iconClass} style={style} />;
+    case 'runCommand':
+      return <Terminal className={iconClass} style={style} />;
     default:
       return <Terminal className={iconClass} style={style} />;
   }
@@ -166,6 +170,11 @@ function buildStepPreviewText(step: MessageStep): string {
     if (step.summary) return q ? `${q} (${step.summary})` : step.summary;
     return q || '正在搜索实拍图...';
   }
+  if (step.toolName === 'runCommand') {
+    const cmd = step.detail?.command || step.argsSummary || '';
+    if (step.summary) return cmd ? `$ ${cmd} (${step.summary})` : step.summary;
+    return cmd ? `$ ${cmd}` : '正在容器内执行命令...';
+  }
   return target || step.summary || '';
 }
 
@@ -209,6 +218,8 @@ function hasExpandableDetail(step: MessageStep): boolean {
   if (step.detail) {
     return Boolean(
       (step.detail.kind === 'images' && step.detail.images && step.detail.images.length > 0) ||
+        step.detail.kind === 'command' ||
+        step.detail.command ||
         step.detail.contentPreview ||
         step.detail.oldText ||
         step.detail.newText ||
@@ -456,6 +467,50 @@ function StepDetailDrawer({ step }: { step: MessageStep }) {
         {/* searchImages gallery */}
         {step.toolName === 'searchImages' && detail?.images && detail.images.length > 0 && (
           <ImageSearchResultGrid images={detail.images} />
+        )}
+
+        {/* runCommand container terminal output */}
+        {step.toolName === 'runCommand' && (
+          <div
+            data-testid="run-command-drawer"
+            className="font-mono text-[11.5px] leading-[1.6]"
+            style={{ backgroundColor: '#0d0e12', color: '#e4e4e7' }}
+          >
+            <div
+              className="px-3 py-1.5 flex items-center justify-between gap-2 border-b text-[11px]"
+              style={{ borderColor: 'rgba(255,255,255,0.08)' }}
+            >
+              <span className="truncate text-emerald-300">
+                $ {detail?.command || step.argsSummary}
+              </span>
+              {detail?.exitCode !== undefined && (
+                <span
+                  className="shrink-0 rounded px-1.5 py-px text-[10px] font-semibold"
+                  style={{
+                    backgroundColor:
+                      detail.exitCode === 0 ? 'rgba(16,185,129,0.18)' : 'rgba(239,68,68,0.2)',
+                    color: detail.exitCode === 0 ? '#6ee7b7' : '#fca5a5',
+                  }}
+                >
+                  exit {detail.exitCode}
+                </span>
+              )}
+            </div>
+            <pre className="p-3 m-0 max-h-56 overflow-auto trace-scroll whitespace-pre-wrap break-all text-zinc-300">
+              {detail?.output?.trim()
+                ? detail.output
+                : detail?.exitCode === 0
+                  ? '✓ 编译检查通过，无输出错误 (exit 0)'
+                  : step.status === 'running'
+                    ? '正在容器内执行...'
+                    : detail?.errorMessage || '(无输出)'}
+            </pre>
+            {detail?.truncated && (
+              <div className="px-3 py-1 text-[10px] text-zinc-500 border-t border-white/5">
+                输出已按 4KB 安全上限截断
+              </div>
+            )}
+          </div>
         )}
 
         {/* deleteFile or minimal fallback */}

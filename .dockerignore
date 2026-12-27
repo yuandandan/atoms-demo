@@ -16,6 +16,7 @@ node_modules
 
 # Runtime data & SQLite databases
 data
+sandboxes
 apps/server/data
 *.db
 *.db-*
