@@ -128,7 +128,7 @@ export function InspirationGallery({
                       {tpl.categoryLabel}
                     </span>
                     <span
-                      className="font-mono text-[10px] tracking-tight"
+                      className="text-[10.5px] font-medium"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       {tpl.badge}
@@ -159,7 +159,7 @@ export function InspirationGallery({
                   className="text-[11px] transition-colors cursor-pointer hover:text-[var(--text-primary)]"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  点击填入提示词
+                  填入参考描述
                 </button>
                 <button
                   type="button"
@@ -172,7 +172,7 @@ export function InspirationGallery({
                     color: accent,
                   }}
                 >
-                  <span>直接构建</span>
+                  <span>立即制作</span>
                   <ArrowRight className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </button>
               </div>

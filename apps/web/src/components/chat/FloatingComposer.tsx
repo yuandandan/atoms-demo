@@ -67,33 +67,28 @@ const PROVIDER_LABELS: Record<'unsplash' | 'pexels' | 'wikimedia', string> = {
 
 const REASONING_OPTIONS: Array<{
   value: ReasoningEffort;
-  shortLabel: string;
   title: string;
   description: string;
 }> = [
   {
     value: 'high',
-    shortLabel: 'High',
     title: '深度思考',
-    description: '完整推理链，适合复杂架构与排查',
+    description: '充分推演方案，适合复杂功能与精细设计',
   },
   {
     value: 'medium',
-    shortLabel: 'Medium',
-    title: '均衡思考',
-    description: '推理深度与响应速度均衡',
+    title: '均衡模式',
+    description: '兼顾质量与速度，日常制作推荐',
   },
   {
     value: 'low',
-    shortLabel: 'Low',
-    title: '轻量思考',
-    description: '简短推理，适合常规局部修改',
+    title: '快速响应',
+    description: '轻量思考，适合局部微调与文案修改',
   },
   {
     value: 'none',
-    shortLabel: 'Off',
-    title: '关闭思考最快',
-    description: '跳过思考过程，秒级直出响应',
+    title: '极速直出',
+    description: '跳过思考过程，秒级直接响应',
   },
 ];
 
@@ -336,7 +331,7 @@ export function FloatingComposer({
   const modelLabel = systemConfig ? `${systemConfig.provider} · ${systemConfig.model}` : 'DeepSeek';
   const effortLabel = formatReasoningEffortLabel(reasoningEffort);
   const modelTooltip = systemConfig
-    ? `模型：${systemConfig.provider} / ${systemConfig.model}\n推理强度：${effortLabel}\n模式：${systemConfig.twoStagePlanner ? 'Planner + Engineer 两阶段协作' : '单阶段'}\n能力：多模态识图 + ${imageProviderName} 搜图工具\n上下文窗口：${formatTokenCount(systemConfig.contextWindowTokens)} tokens`
+    ? `模型：${systemConfig.provider} / ${systemConfig.model}\n思考深度：${effortLabel}\n模式：${systemConfig.twoStagePlanner ? '方案规划 + 自动制作' : '单步直出'}\n能力：看图做页面 + ${imageProviderName} 实拍图库\n记忆上限：${formatTokenCount(systemConfig.contextWindowTokens)} tokens`
     : '正在读取模型配置...';
 
   const contextPercent = contextUsage?.percent ?? 0;
@@ -372,7 +367,7 @@ export function FloatingComposer({
             }}
           >
             <span className="truncate">
-              当前为预置示例 · 发送需求或编辑代码将自动 Fork 到你的工作区
+              正在浏览演示案例 · 直接提问或修改，会自动为你复制一份专属项目
             </span>
           </div>
         )}
@@ -582,12 +577,12 @@ export function FloatingComposer({
               data-testid="chat-input"
               placeholder={
                 selectedElement
-                  ? `描述你想如何调整选中的 <${selectedElement.tagName}> 元素...`
+                  ? '告诉我你想怎么调整选中的这块区域...'
                   : attachments.length > 0
-                    ? '描述你想如何参考或使用这些图片（留空可直接发送）...'
+                    ? '告诉我你想怎么参考或使用这些图片（留空可直接发送）...'
                     : isLaunchpad
-                      ? '描述你想构建的全栈应用、交互与数据结构，支持粘贴/拖拽参考图，Enter 立即开造，⌘↵ 换行...'
-                      : '描述你想构建的应用或修改需求，Enter 发送，⌘↵ 换行...'
+                      ? '告诉我你想做什么应用，也可以直接粘贴或拖入一张参考图（Enter 开始制作）'
+                      : '继续描述你想调整的地方，或粘贴截图参考（Enter 发送，⌘↵ 换行）'
               }
               className={`w-full resize-none bg-transparent px-4 pt-0.5 pb-2 leading-[1.65] focus:outline-none block ${
                 isLaunchpad ? 'text-[14.5px]' : 'text-[13.5px]'
@@ -662,7 +657,7 @@ export function FloatingComposer({
                         setEffortMenuOpen(false);
                         setContextPopoverOpen((v) => !v);
                       }}
-                      title={`上下文占用 ${contextUsage.percent}% (${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.maxTokens)} tokens)，点击查看详情或手动压缩`}
+                      title={`对话记忆空间 ${contextUsage.percent}%（${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.maxTokens)} tokens），点击查看详情或整理记忆`}
                       className="h-7 px-2 rounded-full inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap select-none hover:bg-[var(--bg-hover)]"
                       style={{
                         backgroundColor: contextPopoverOpen
@@ -696,7 +691,7 @@ export function FloatingComposer({
                           className="text-[12.5px] font-semibold"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          上下文窗口占用
+                          对话记忆空间
                         </span>
                         <span
                           className="px-1.5 py-0.5 rounded text-[10px] font-medium"
@@ -753,7 +748,7 @@ export function FloatingComposer({
                             className="w-1.5 h-1.5 rounded-full shrink-0"
                             style={{ backgroundColor: 'var(--focus-ring)' }}
                           />
-                          System 与文件索引
+                          基础设定与目录
                         </span>
                         <span
                           className="font-mono tabular-nums"
@@ -772,7 +767,7 @@ export function FloatingComposer({
                             className="w-1.5 h-1.5 rounded-full shrink-0"
                             style={{ backgroundColor: 'var(--status-success)' }}
                           />
-                          已压缩摘要
+                          历史摘要
                         </span>
                         <span
                           className="font-mono tabular-nums"
@@ -791,7 +786,7 @@ export function FloatingComposer({
                             className="w-1.5 h-1.5 rounded-full shrink-0"
                             style={{ backgroundColor: 'var(--status-warning)' }}
                           />
-                          未压缩对话历史 ({contextUsage.activeMessageCount} 条)
+                          近期对话 ({contextUsage.activeMessageCount} 条)
                         </span>
                         <span
                           className="font-mono tabular-nums"
@@ -809,7 +804,7 @@ export function FloatingComposer({
                     >
                       <div className="flex items-center justify-between gap-2 text-[11.5px]">
                         <span style={{ color: 'var(--text-muted)' }}>
-                          已归档压缩{' '}
+                          已整理归档{' '}
                           <strong
                             className="font-mono tabular-nums"
                             style={{ color: 'var(--text-primary)' }}
@@ -867,12 +862,12 @@ export function FloatingComposer({
                         {isCompacting ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>正在压缩上下文...</span>
+                            <span>正在整理对话记忆...</span>
                           </>
                         ) : (
                           <>
                             <Minimize2 className="w-3.5 h-3.5" />
-                            <span>手动压缩上下文</span>
+                            <span>整理对话记忆</span>
                           </>
                         )}
                       </button>
@@ -915,8 +910,8 @@ export function FloatingComposer({
                         setContextPopoverOpen(false);
                         setEffortMenuOpen((v) => !v);
                       }}
-                      title="切换模型推理强度"
-                      className="h-full pl-2 pr-2 rounded-r-full inline-flex items-center gap-1 font-mono text-[11px] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+                      title="切换思考深度"
+                      className="h-full pl-2 pr-2 rounded-r-full inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
                       style={{
                         color:
                           reasoningEffort === 'none' ? 'var(--text-muted)' : 'var(--text-primary)',
@@ -948,7 +943,7 @@ export function FloatingComposer({
                           className="text-[11.5px] font-semibold"
                           style={{ color: 'var(--text-primary)' }}
                         >
-                          推理强度
+                          思考深度
                         </span>
                         <span
                           className="text-[10.5px] font-mono truncate"
@@ -978,16 +973,10 @@ export function FloatingComposer({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span
-                                    className="font-mono text-[11.5px] font-semibold"
+                                    className="text-[12px] font-semibold"
                                     style={{ color: 'var(--text-primary)' }}
                                   >
-                                    {opt.shortLabel}
-                                  </span>
-                                  <span
-                                    className="text-[11.5px]"
-                                    style={{ color: 'var(--text-secondary)' }}
-                                  >
-                                    · {opt.title}
+                                    {opt.title}
                                   </span>
                                 </div>
                                 <p

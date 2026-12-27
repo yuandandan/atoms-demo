@@ -441,7 +441,7 @@ export interface StarterPromptCard {
 export const STARTER_PROMPTS: StarterPromptCard[] = [
   {
     id: 'coffee-booking',
-    category: '预约系统 · Full-Stack DB',
+    category: '预约系统 · 含云端数据',
     title: '精品咖啡馆在线预约与手冲菜单',
     subtitle: '含实时预约表单、状态管理、精选豆单展示，数据持久化至云端集合',
     prompt:
@@ -449,7 +449,7 @@ export const STARTER_PROMPTS: StarterPromptCard[] = [
   },
   {
     id: 'expense-dashboard',
-    category: '数据仪表盘 · Full-Stack DB',
+    category: '数据仪表盘 · 实时看板',
     title: '个人记账与月度预算仪表盘',
     subtitle: '收支分类统计、预算进度条、快速记账弹窗与历史流水筛选',
     prompt:
@@ -457,15 +457,15 @@ export const STARTER_PROMPTS: StarterPromptCard[] = [
   },
   {
     id: 'saas-waitlist',
-    category: '品牌落地页 · Waitlist',
-    title: 'AI 开发者工具落地页 + Waitlist',
+    category: '品牌官网 · 含报名收集',
+    title: 'AI 开发者工具官网与内测报名',
     subtitle: 'Linear 质感 Hero、核心特性网格、定价对比表与真实候补名单收集',
     prompt:
       '设计一个对标 Linear 与 Vercel 审美风格的开发者基础设施产品「PulseGrid」官网落地页。包含克制精致的 Hero 区域、三栏核心能力特性网格、可交互的月付/年付定价切换卡片、FAQ 折叠面板，以及一个真实的 Early Access Waitlist 报名表单（提交邮箱与团队规模存入 waitlist 集合，并实时显示当前已加入人数）。',
   },
   {
     id: 'pomodoro-tasks',
-    category: '效率工具 · Full-Stack DB',
+    category: '效率工作台 · 含云端数据',
     title: '专注番茄钟与任务清单工作台',
     subtitle: '可自定义时长的倒计时器、专注统计记录与持久化待办任务管理',
     prompt:

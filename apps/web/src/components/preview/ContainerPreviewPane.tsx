@@ -183,9 +183,9 @@ export function ContainerPreviewPane({
   }
 
   const viewportOptions: Array<{ key: ViewportSize; label: string; icon: typeof Monitor }> = [
-    { key: 'desktop', label: 'Desktop', icon: Monitor },
-    { key: 'tablet', label: 'Tablet', icon: Tablet },
-    { key: 'mobile', label: 'Mobile', icon: Smartphone },
+    { key: 'desktop', label: '桌面端', icon: Monitor },
+    { key: 'tablet', label: '平板', icon: Tablet },
+    { key: 'mobile', label: '手机', icon: Smartphone },
   ];
 
   const frameWidthClass =
@@ -206,9 +206,10 @@ export function ContainerPreviewPane({
     status === 'running'
       ? {
           dot: '#10b981',
-          label: stats
-            ? `运行中 · ${stats.memoryMb}/${stats.memoryLimitMb} MB · ${stats.cpuPercent}% CPU`
-            : `运行中 · ${limits.memoryMb} MB`,
+          label: stats ? `运行中 · ${Math.round(stats.memoryMb)} MB` : '运行中',
+          tooltip: stats
+            ? `运行中 · 内存 ${stats.memoryMb}/${stats.memoryLimitMb} MB · CPU ${stats.cpuPercent}%`
+            : `运行中 · 空间配额 ${limits.memoryMb} MB`,
           bg: 'var(--status-success-bg)',
           border: 'var(--status-success-border)',
           color: 'var(--status-success)',
@@ -216,7 +217,10 @@ export function ContainerPreviewPane({
       : status === 'paused'
         ? {
             dot: '#f59e0b',
-            label: stats ? `已暂停 · ${stats.memoryMb} MB · 0% CPU` : '已暂停 · 0% CPU',
+            label: '已暂停',
+            tooltip: stats
+              ? `已暂停 · 内存 ${stats.memoryMb}/${stats.memoryLimitMb} MB · CPU 0%`
+              : '已暂停 · 点击唤醒快速恢复',
             bg: 'var(--status-warning-bg)',
             border: 'var(--status-warning-border)',
             color: 'var(--status-warning)',
@@ -224,7 +228,8 @@ export function ContainerPreviewPane({
         : status === 'creating'
           ? {
               dot: '#3b82f6',
-              label: '容器启动中...',
+              label: '正在启动...',
+              tooltip: '正在准备专属云端运行空间',
               bg: 'var(--focus-soft)',
               border: 'var(--focus-ring)',
               color: 'var(--focus-ring)',
@@ -232,7 +237,8 @@ export function ContainerPreviewPane({
           : status === 'stopped'
             ? {
                 dot: '#71717a',
-                label: '已休眠 · 0 MB 内存',
+                label: '已休眠',
+                tooltip: '已进入省电休眠，不占用运行内存，代码与数据完整保留',
                 bg: 'var(--bg-subtle)',
                 border: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
@@ -240,14 +246,16 @@ export function ContainerPreviewPane({
             : status === 'error'
               ? {
                   dot: '#ef4444',
-                  label: '容器异常',
+                  label: '运行异常',
+                  tooltip: '应用暂时停止响应，点击唤醒重新启动',
                   bg: 'var(--status-danger-bg)',
                   border: 'var(--status-danger-border)',
                   color: 'var(--status-danger)',
                 }
               : {
                   dot: '#a1a1aa',
-                  label: '已回收 · 未运行',
+                  label: '未启动',
+                  tooltip: '应用尚未启动，点击唤醒即可预览',
                   bg: 'var(--bg-subtle)',
                   border: 'var(--border-subtle)',
                   color: 'var(--text-muted)',
@@ -275,7 +283,7 @@ export function ContainerPreviewPane({
               bumpPreviewNonce();
               void fetchStatus();
             }}
-            title="刷新容器预览"
+            title="刷新预览"
             data-testid="preview-refresh-btn"
             className="h-7 w-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer"
             style={{
@@ -321,7 +329,8 @@ export function ContainerPreviewPane({
         <div className="flex items-center gap-1.5 min-w-0">
           <div
             data-testid="container-telemetry-pill"
-            className="h-7 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums whitespace-nowrap"
+            title={statusBadge.tooltip}
+            className="h-7 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums whitespace-nowrap"
             style={{
               backgroundColor: statusBadge.bg,
               borderColor: statusBadge.border,
@@ -346,7 +355,7 @@ export function ContainerPreviewPane({
                 data-testid="container-pause-btn"
                 disabled={Boolean(actionBusy)}
                 onClick={() => void runLifecycleAction('pause')}
-                title="暂停容器（冻结 CPU，毫秒恢复）"
+                title="暂停运行，随时快速恢复"
                 className="h-7 px-2 rounded-md border inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 shrink-0"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
@@ -362,7 +371,7 @@ export function ContainerPreviewPane({
                 data-testid="container-stop-btn"
                 disabled={Boolean(actionBusy)}
                 onClick={() => void runLifecycleAction('stop')}
-                title="休眠容器（释放 100% 内存，保留代码与数据）"
+                title="进入省电休眠，释放运行内存，代码与数据完整保留"
                 className="h-7 px-2 rounded-md border inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 shrink-0"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
@@ -378,7 +387,7 @@ export function ContainerPreviewPane({
                 data-testid="container-restart-btn"
                 disabled={Boolean(actionBusy)}
                 onClick={() => void runLifecycleAction('restart')}
-                title="重启容器"
+                title="重启应用"
                 className="h-7 w-7 rounded-md border inline-flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 shrink-0"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
@@ -450,6 +459,7 @@ export function ContainerPreviewPane({
             onClick={() => setSelectMode(!selectMode)}
             disabled={status !== 'running'}
             data-testid="select-element-btn"
+            title="在预览页点选任意区域进行定向修改"
             className="h-7 px-2.5 rounded-md border flex items-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-40"
             style={{
               backgroundColor: selectMode ? 'var(--focus-soft)' : 'var(--bg-surface)',
@@ -458,14 +468,14 @@ export function ContainerPreviewPane({
             }}
           >
             <Crosshair className="w-3.5 h-3.5" />
-            <span className="hidden 2xl:inline">{selectMode ? '点选元素中...' : 'Select'}</span>
+            <span className="hidden 2xl:inline">{selectMode ? '点选元素中...' : '点选修改'}</span>
           </button>
 
           <a
             href={`/sandbox/${projectId}/`}
             target="_blank"
             rel="noreferrer"
-            title="在新窗口打开同源容器预览"
+            title="在新标签页打开预览"
             className="h-7 w-7 rounded-md border flex items-center justify-center transition-colors"
             style={{
               backgroundColor: 'var(--bg-surface)',
@@ -563,13 +573,13 @@ export function ContainerPreviewPane({
                 className="text-[15px] font-semibold tracking-tight"
                 style={{ color: 'var(--text-primary)' }}
               >
-                正在拉起隔离 Docker 沙箱容器...
+                正在启动应用预览...
               </h3>
               <p
                 className="mt-1.5 text-[12.5px] max-w-sm"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                挂载预热依赖镜像并启动 Vite 6 开发服务器，通常需要 2–3 秒。
+                正在准备专属云端运行空间并加载应用，通常需要 2–3 秒。
               </p>
             </div>
           )}
@@ -629,7 +639,7 @@ export function ContainerPreviewPane({
                     </div>
 
                     <span
-                      className="rounded-full px-2.5 py-0.5 text-[11px] font-mono font-medium border"
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-medium border"
                       style={{
                         backgroundColor: statusBadge.bg,
                         borderColor: statusBadge.border,
@@ -637,11 +647,11 @@ export function ContainerPreviewPane({
                       }}
                     >
                       {status === 'paused'
-                        ? 'CPU 0% · 已冻结'
+                        ? '已暂停'
                         : status === 'stopped'
-                          ? '已释放 100% 内存'
+                          ? '省电休眠'
                           : status === 'destroyed'
-                            ? '快照就绪 · 可重建'
+                            ? '已休眠'
                             : '需要恢复'}
                     </span>
                   </div>
@@ -651,12 +661,10 @@ export function ContainerPreviewPane({
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {status === 'paused'
-                      ? '云端容器已暂停'
-                      : status === 'stopped'
-                        ? '云端容器已休眠 · 已释放 100% 内存'
-                        : status === 'destroyed'
-                          ? '云端容器已自动回收'
-                          : '云端容器运行异常'}
+                      ? '应用已暂停运行'
+                      : status === 'stopped' || status === 'destroyed'
+                        ? '应用已进入省电休眠'
+                        : '应用暂时停止响应'}
                   </h3>
 
                   <p
@@ -664,14 +672,12 @@ export function ContainerPreviewPane({
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     {status === 'paused'
-                      ? '容器进程已进入 cgroup 冻结态，零 CPU 消耗。点击下方按钮可在毫秒级瞬时恢复预览与热更新。'
-                      : status === 'stopped'
-                        ? '为保障服务器稳定与高密度并发，容器已安全停止并归还全部内存。你的项目代码与云端数据库记录均完整保留。'
-                        : status === 'destroyed'
-                          ? '超过闲置周期后容器实例已被自动回收。点击唤醒将基于最新数据库快照在 2–3 秒内重新拉起隔离容器。'
-                          : sandboxState?.error ||
-                            actionError ||
-                            '容器意外退出，点击重新唤醒恢复运行。'}
+                      ? '应用已暂时挂起以节省运行资源，点击下方按钮可立即恢复实时预览。'
+                      : status === 'stopped' || status === 'destroyed'
+                        ? '长时间未使用时会自动进入休眠并释放运行内存，你的应用代码和所有数据都完整保留。'
+                        : sandboxState?.error ||
+                          actionError ||
+                          '应用意外中断，点击下方按钮即可重新唤醒恢复运行。'}
                   </p>
 
                   {actionError && status !== 'error' && (
@@ -690,6 +696,7 @@ export function ContainerPreviewPane({
                   {/* Resource Governance Policy Grid */}
                   <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
                     <div
+                      title={`工程规格：${limits.cpus} vCPU · ${limits.memoryMb}MB 内存 · ${limits.pidsLimit} 进程上限`}
                       className="rounded-xl border p-2.5"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
@@ -701,16 +708,17 @@ export function ContainerPreviewPane({
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <Cpu className="w-3 h-3" />
-                        <span>硬隔离配额</span>
+                        <span>空间配额</span>
                       </div>
                       <div
-                        className="mt-1 font-mono font-semibold tabular-nums"
+                        className="mt-1 font-semibold tabular-nums"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        {limits.cpus}C / {limits.memoryMb}MB / {limits.pidsLimit} PIDs
+                        独立运行 · {limits.memoryMb}MB 内存
                       </div>
                     </div>
                     <div
+                      title={`闲置 ${Math.round((sandboxState?.idleDestroyAfterSec ?? 1800) / 60)} 分钟自动清理实例（代码与数据永久保留）`}
                       className="rounded-xl border p-2.5"
                       style={{
                         backgroundColor: 'var(--bg-subtle)',
@@ -722,15 +730,15 @@ export function ContainerPreviewPane({
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <ShieldCheck className="w-3 h-3" />
-                        <span>空闲治理策略</span>
+                        <span>省电策略</span>
                       </div>
                       <div
-                        className="mt-1 font-mono font-semibold tabular-nums"
+                        className="mt-1 font-semibold tabular-nums"
                         style={{ color: 'var(--text-primary)' }}
                       >
-                        {Math.round((sandboxState?.idlePauseAfterSec ?? 180) / 60)}m停 /{' '}
-                        {Math.round((sandboxState?.idleStopAfterSec ?? 300) / 60)}m眠 /{' '}
-                        {Math.round((sandboxState?.idleDestroyAfterSec ?? 1800) / 60)}m毁
+                        {Math.round((sandboxState?.idlePauseAfterSec ?? 180) / 60)} 分钟暂停 ·{' '}
+                        {Math.round((sandboxState?.idleStopAfterSec ?? 300) / 60)} 分钟休眠 ·
+                        随时唤醒
                       </div>
                     </div>
                   </div>
@@ -751,12 +759,12 @@ export function ContainerPreviewPane({
                       {actionBusy === 'start' ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>正在唤醒容器...</span>
+                          <span>正在唤醒预览...</span>
                         </>
                       ) : (
                         <>
                           <Play className="w-4 h-4" />
-                          <span>{status === 'paused' ? '瞬时恢复容器' : '立即唤醒容器'}</span>
+                          <span>立即唤醒预览</span>
                         </>
                       )}
                     </button>
@@ -772,7 +780,7 @@ export function ContainerPreviewPane({
                       }}
                     >
                       <Terminal className="w-3.5 h-3.5" />
-                      <span>终端日志</span>
+                      <span>查看运行日志</span>
                     </button>
                   </div>
                 </div>
@@ -834,10 +842,10 @@ export function ContainerPreviewPane({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span
-                    className="text-[11px] font-mono font-semibold uppercase"
+                    className="text-[11px] font-semibold"
                     style={{ color: 'var(--status-danger)' }}
                   >
-                    {latestError.source} error
+                    {latestError.source === 'compile' ? '页面构建报错' : '页面运行报错'}
                   </span>
                   {previewErrors.length > 1 && (
                     <span
@@ -877,7 +885,7 @@ export function ContainerPreviewPane({
                 }}
               >
                 <Wrench className="w-3 h-3" />
-                <span>Resolve</span>
+                <span>一键修复</span>
               </button>
             </div>
           </div>

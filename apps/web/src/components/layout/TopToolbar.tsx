@@ -151,12 +151,10 @@ export function TopToolbar({
     icon: typeof Eye;
     badge?: number;
   }> = [
-    { key: 'preview', label: 'Preview', icon: Eye },
-    { key: 'code', label: 'Code', icon: Code2 },
-    { key: 'database', label: 'Database', icon: Database, badge: totalDbRecords },
-    ...(isContainerProject
-      ? [{ key: 'terminal' as const, label: 'Terminal', icon: Terminal }]
-      : []),
+    { key: 'preview', label: '预览', icon: Eye },
+    { key: 'code', label: '代码', icon: Code2 },
+    { key: 'database', label: '数据', icon: Database, badge: totalDbRecords },
+    ...(isContainerProject ? [{ key: 'terminal' as const, label: '日志', icon: Terminal }] : []),
   ];
 
   async function submitRename(projectId: string) {
@@ -195,7 +193,7 @@ export function TopToolbar({
           type="button"
           onClick={onGoHome}
           data-testid="brand-home-btn"
-          title="返回 Atoms 启动台"
+          title="返回 Atoms 首页"
           className="flex items-center gap-2 pr-1 rounded-lg py-1 transition-opacity hover:opacity-85 cursor-pointer"
         >
           <AtomsBrandLogo />
@@ -224,7 +222,7 @@ export function TopToolbar({
             }}
           >
             <span className="truncate">
-              {currentProject?.name || (isLaunchpad ? '启动台 · 全部项目' : '加载中...')}
+              {currentProject?.name || (isLaunchpad ? '我的项目' : '加载中...')}
             </span>
             {currentProject?.isExample && (
               <span
@@ -340,7 +338,7 @@ export function TopToolbar({
                                       color: 'var(--status-success)',
                                     }}
                                   >
-                                    容器
+                                    全栈
                                   </span>
                                 )}
                                 <span
@@ -440,6 +438,11 @@ export function TopToolbar({
         {!isLaunchpad && currentProject && (
           <span
             data-testid="workspace-engine-badge"
+            title={
+              isContainerProject
+                ? '独立云端运行环境 · 配备后端接口与独立数据库'
+                : '浏览器内即时运行 · 零服务器占用'
+            }
             className="hidden lg:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium shrink-0"
             style={{
               backgroundColor: isContainerProject ? 'var(--status-success-bg)' : 'var(--bg-subtle)',
@@ -452,12 +455,12 @@ export function TopToolbar({
             {isContainerProject ? (
               <>
                 <Box className="w-3 h-3 shrink-0" />
-                <span>云端容器</span>
+                <span>全栈空间</span>
               </>
             ) : (
               <>
                 <Globe className="w-3 h-3 shrink-0" />
-                <span>浏览器沙箱</span>
+                <span>轻量网页</span>
               </>
             )}
           </span>
@@ -574,7 +577,7 @@ export function TopToolbar({
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    版本历史快照
+                    历史版本
                   </span>
                   <span className="text-[11px] font-mono" style={{ color: 'var(--text-muted)' }}>
                     共 {versions.length} 个版本
@@ -731,13 +734,13 @@ export function TopToolbar({
                   }}
                 />
                 <span>
-                  {isDeploymentPaused ? 'Paused' : hasUnpublishedChanges ? 'Update' : 'Published'}
+                  {isDeploymentPaused ? '已暂停' : hasUnpublishedChanges ? '更新线上' : '已发布'}
                 </span>
               </>
             ) : (
               <>
                 <Globe className="w-3.5 h-3.5" />
-                <span>Publish</span>
+                <span>发布</span>
               </>
             )}
           </button>

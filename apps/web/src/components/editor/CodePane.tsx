@@ -221,11 +221,8 @@ export function CodePane({ files, saving, onChangeFile, onSaveVersion }: CodePan
           className="h-10 px-3 border-b flex items-center justify-between shrink-0"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <span
-            className="text-[11px] font-semibold uppercase tracking-wider"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Explorer
+          <span className="text-[11.5px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+            文件目录
           </span>
           <span
             className="text-[11px] font-mono tabular-nums"
@@ -275,7 +272,7 @@ export function CodePane({ files, saving, onChangeFile, onSaveVersion }: CodePan
                 }}
               >
                 <Lock className="w-2.5 h-2.5" />
-                受保护底座文件（只读）
+                系统文件（只读）
               </span>
             )}
           </div>
@@ -283,7 +280,7 @@ export function CodePane({ files, saving, onChangeFile, onSaveVersion }: CodePan
           <div className="flex items-center gap-2 shrink-0">
             {hasDirtyChanges && previewingVersion === null && (
               <span className="text-[11.5px]" style={{ color: 'var(--status-warning)' }}>
-                实时预览已同步 · {dirtyFiles.size} 个文件未固化
+                预览已同步 · {dirtyFiles.size} 个文件待保存
               </span>
             )}
             <button

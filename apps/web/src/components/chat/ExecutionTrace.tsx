@@ -32,25 +32,29 @@ interface ExecutionTraceProps {
 }
 
 function getActionLabel(step: MessageStep): string {
-  if (step.label) return step.label;
-  if (step.type === 'compaction') return '上下文压缩';
+  if (step.type === 'compaction') return '整理记忆';
   if (step.type === 'thinking') return '思考';
-  if (step.type === 'plan') return '架构规划';
+  if (step.type === 'plan') return '规划方案';
+  if (step.toolName === 'runCommand') return '运行检查';
+  if (step.label) {
+    if (step.label === '执行命令') return '运行检查';
+    if (step.label === '架构规划') return '规划方案';
+    if (step.label === '上下文压缩') return '整理记忆';
+    return step.label;
+  }
   switch (step.toolName) {
     case 'listFiles':
-      return '列出文件';
+      return '查看目录';
     case 'readFile':
-      return '读取文件';
+      return '查看文件';
     case 'writeFile':
-      return '写入文件';
+      return '生成文件';
     case 'replaceInFile':
       return '修改文件';
     case 'deleteFile':
       return '删除文件';
     case 'searchImages':
-      return '搜索图片';
-    case 'runCommand':
-      return '执行命令';
+      return '查找配图';
     default:
       return step.toolName || '执行步骤';
   }
@@ -156,7 +160,7 @@ function buildStepPreviewText(step: MessageStep): string {
       step.status === 'running'
         ? extractLatestLinePreview(step.content || '')
         : extractCleanPreview(step.content || '');
-    return clean || '正在拆解架构与数据模型...';
+    return clean || '正在梳理页面结构与功能方案...';
   }
   const target = step.filePath || step.argsSummary || '';
   if (step.toolName === 'writeFile' && step.summary) {
@@ -172,8 +176,20 @@ function buildStepPreviewText(step: MessageStep): string {
   }
   if (step.toolName === 'runCommand') {
     const cmd = step.detail?.command || step.argsSummary || '';
+    if (/tsc\b.*--noEmit/.test(cmd)) {
+      if (step.status === 'running') return '正在进行代码类型校验...';
+      return step.status === 'error' ? '代码类型校验发现问题' : '代码类型校验通过';
+    }
+    if (/vite\s+build|npm\s+run\s+build/.test(cmd)) {
+      if (step.status === 'running') return '正在进行应用构建检查...';
+      return step.status === 'error' ? '应用构建检查发现问题' : '应用构建检查通过';
+    }
+    if (/^curl\b/.test(cmd.trim())) {
+      if (step.status === 'running') return '正在检查后端接口响应...';
+      return step.status === 'error' ? '后端接口检查未通过' : '后端接口检查通过';
+    }
     if (step.summary) return cmd ? `$ ${cmd} (${step.summary})` : step.summary;
-    return cmd ? `$ ${cmd}` : '正在容器内执行命令...';
+    return cmd ? `$ ${cmd}` : '正在运行环境自检...';
   }
   return target || step.summary || '';
 }
@@ -194,18 +210,18 @@ function buildSecondarySummary(
   );
 
   if (isStreaming && steps.length === 0) {
-    return stageLabel || '正在分析需求并准备执行...';
+    return stageLabel || '正在理解需求并构思方案...';
   }
 
   const parts: string[] = [];
-  if (hasCompaction) parts.push('压缩了上下文');
-  if (hasPlan) parts.push('完成了规划');
-  else if (hasThinking) parts.push('进行了深度思考');
-  if (toolSteps.length > 0) parts.push(`调用了 ${toolSteps.length} 次工具`);
-  if (writtenFiles.size > 0) parts.push(`写入了 ${writtenFiles.size} 个文件`);
+  if (hasCompaction) parts.push('整理了对话记忆');
+  if (hasPlan) parts.push('构思了方案');
+  else if (hasThinking) parts.push('构思了方案');
+  if (toolSteps.length > 0) parts.push(`执行了 ${toolSteps.length} 步操作`);
+  if (writtenFiles.size > 0) parts.push(`更新了 ${writtenFiles.size} 个文件`);
 
   if (parts.length === 0) {
-    return isStreaming ? stageLabel || '正在执行任务...' : '已完成分析与执行';
+    return isStreaming ? stageLabel || '正在制作中...' : '已完成制作';
   }
 
   return parts.join('，');
@@ -575,10 +591,10 @@ export function ExecutionTrace({
   }
 
   const topTitle = isStreaming
-    ? `思考与执行中，已用时 ${formatLiveElapsed(liveSeconds)}`
+    ? `思考与制作中，已用时 ${formatLiveElapsed(liveSeconds)}`
     : durationMs
       ? `已完成，用时 ${formatDuration(durationMs)}`
-      : '已完成执行';
+      : '已完成';
 
   const secondarySummary = buildSecondarySummary(steps, isStreaming, stageLabel);
 

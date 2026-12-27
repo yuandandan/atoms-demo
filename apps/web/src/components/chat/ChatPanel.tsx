@@ -282,7 +282,7 @@ function normalizeMessagesForDisplay(messages: ChatMessageItem[]): ChatMessageIt
         id: `legacy_plan_${msg.id}`,
         type: 'plan',
         agent: 'planner',
-        label: '架构规划',
+        label: '规划方案',
         content: msg.content,
         status: 'success',
       };
@@ -455,17 +455,16 @@ export function ChatPanel({
                 }}
               >
                 <Layers className="w-3 h-3" style={{ color: 'var(--focus-ring)' }} />
-                <span>Planner → Engineer · Full-Stack Builder</span>
+                <span>AI 应用创作工作台</span>
               </div>
               <h1
                 className="text-[20px] font-semibold tracking-tight"
                 style={{ color: 'var(--text-primary)' }}
               >
-                用自然语言构建可持久化的全栈应用
+                说一句话，做出能用的完整应用
               </h1>
               <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                输入你的产品想法，或直接上传参考图 / 素材，体验多文件生成、实时配图与 Atoms Cloud
-                数据持久化。
+                描述你的想法，或直接上传参考图与素材，自动完成界面设计、实拍配图与云端数据存储。
               </p>
             </div>
 
@@ -625,8 +624,8 @@ export function ChatPanel({
                         {msg.reasoningEffort && (
                           <span
                             data-testid="message-reasoning-badge"
-                            title={`推理强度：${formatReasoningEffortLabel(msg.reasoningEffort)}`}
-                            className="px-1.5 py-0.5 rounded font-mono text-[10px] font-medium leading-none whitespace-nowrap"
+                            title={`思考深度：${formatReasoningEffortLabel(msg.reasoningEffort)}`}
+                            className="px-1.5 py-0.5 rounded text-[10.5px] font-medium leading-none whitespace-nowrap"
                             style={{
                               backgroundColor: 'var(--bg-subtle)',
                               color: 'var(--text-secondary)',

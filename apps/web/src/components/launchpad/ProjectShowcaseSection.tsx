@@ -98,13 +98,13 @@ export function ProjectShowcaseSection({
                 className="text-[13.5px] font-semibold tracking-tight"
                 style={{ color: 'var(--text-primary)' }}
               >
-                精选全栈成品示例
+                精选成品案例
               </h2>
               <span
                 className="text-[11.5px] hidden sm:inline"
                 style={{ color: 'var(--text-muted)' }}
               >
-                · 开箱即用，含真实云端数据与完整源码
+                · 开箱即用，含真实云端数据与完整页面
               </span>
             </div>
           </div>
@@ -190,7 +190,7 @@ export function ProjectShowcaseSection({
                         {project.recordCount} 条云端记录
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <span>修改自动 Fork 到个人区</span>
+                        <span>修改会自动复制为你的专属项目</span>
                       </span>
                     </div>
                   </div>
@@ -262,23 +262,36 @@ export function ProjectShowcaseSection({
                       {project.sandboxMode === 'container' && (
                         <span
                           className="shrink-0 inline-flex items-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded"
+                          title="独立全栈运行空间"
                           style={{
                             backgroundColor: 'var(--status-success-bg)',
                             color: 'var(--status-success)',
                           }}
                         >
                           <Box className="w-2.5 h-2.5" />
-                          容器
+                          全栈
                         </span>
                       )}
                     </div>
                     {project.deployment && (
                       <div
                         className="mt-1 inline-flex items-center gap-1 text-[10.5px]"
-                        style={{ color: 'var(--status-success)' }}
+                        title={
+                          project.deployment.deployMode === 'container'
+                            ? `/app/${project.deployment.slug}/`
+                            : `/share/${project.deployment.slug}`
+                        }
+                        style={{
+                          color:
+                            project.deployment.status === 'paused'
+                              ? 'var(--status-warning)'
+                              : 'var(--status-success)',
+                        }}
                       >
                         <Globe className="w-2.5 h-2.5" />
-                        <span>已发布 /share/{project.deployment.slug}</span>
+                        <span>
+                          {project.deployment.status === 'paused' ? '已暂停访问' : '已上线'}
+                        </span>
                       </div>
                     )}
                   </div>

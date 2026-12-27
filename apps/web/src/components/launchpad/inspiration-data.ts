@@ -49,7 +49,7 @@ export const INSPIRATION_TEMPLATES: InspirationTemplate[] = [
     id: 'coffee-booking',
     category: 'booking',
     categoryLabel: '预约与消费',
-    badge: 'Full-Stack DB',
+    badge: '含云端数据',
     title: '精品咖啡馆在线预约与手冲菜单',
     subtitle: '含精选单品豆单、时段座位预约表单与云端状态管理',
     prompt:
@@ -64,7 +64,7 @@ export const INSPIRATION_TEMPLATES: InspirationTemplate[] = [
     id: 'expense-dashboard',
     category: 'dashboard',
     categoryLabel: '数据仪表盘',
-    badge: 'Full-Stack DB',
+    badge: '实时看板',
     title: '个人记账与月度预算仪表盘',
     subtitle: 'KPI 汇总、分类预算进度条、快速记账与历史流水筛选',
     prompt:
@@ -79,9 +79,9 @@ export const INSPIRATION_TEMPLATES: InspirationTemplate[] = [
     id: 'saas-waitlist',
     category: 'brand',
     categoryLabel: '品牌官网',
-    badge: 'Waitlist DB',
-    title: 'AI 开发者工具落地页 + Waitlist',
-    subtitle: '极光质感 Hero、Bento 特性网格、定价切换与候补报名',
+    badge: '含报名收集',
+    title: 'AI 开发者工具官网与内测报名',
+    subtitle: '极光质感首屏、特性网格、定价切换与候补报名',
     prompt:
       '设计一个对标 Linear 与 Vercel 审美风格的开发者基础设施产品「PulseGrid」官网落地页。包含精致的 Hero 区域、三栏核心能力 Bento 特性网格、可交互的月付/年付定价切换卡片、FAQ 折叠面板，以及一个真实的 Early Access Waitlist 报名表单（提交邮箱与团队规模存入 waitlist 集合，并实时显示当前已加入人数）。',
     previewKind: 'landing',
@@ -94,7 +94,7 @@ export const INSPIRATION_TEMPLATES: InspirationTemplate[] = [
     id: 'pomodoro-tasks',
     category: 'workspace',
     categoryLabel: '效率工作台',
-    badge: 'Full-Stack DB',
+    badge: '含云端数据',
     title: '专注番茄钟与任务清单工作台',
     subtitle: '环形倒计时器、专注统计记录与持久化每日待办看板',
     prompt:
@@ -109,9 +109,9 @@ export const INSPIRATION_TEMPLATES: InspirationTemplate[] = [
     id: 'photo-portfolio',
     category: 'creative',
     categoryLabel: '创意互动',
-    badge: '视觉画廊',
+    badge: '互动展示',
     title: '视觉工作室作品集与约拍预约',
-    subtitle: '杂志感画廊排版、分类筛选、Lightbox 大图与云端咨询单',
+    subtitle: '杂志感画廊排版、分类筛选、高清大图预览与约拍咨询单',
     prompt:
       '设计一个具有杂志编辑质感的独立摄影师与视觉工作室「Lumen Studio」作品集网站。包含克制高级的头部介绍、按「建筑 / 人像 / 静物 / 胶片」筛选的瀑布流作品画廊（使用搜图工具配置高清摄影实拍图）、点击可全屏查看作品详情与 EXIF 参数的 Lightbox，以及支持客户提交约拍需求并保存到 inquiries 集合的咨询表单。',
     previewKind: 'portfolio',

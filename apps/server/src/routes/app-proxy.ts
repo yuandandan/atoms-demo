@@ -25,55 +25,51 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderPausedHtml(projectName: string, slug: string): string {
+function renderPausedHtml(projectName: string): string {
   const safeName = escapeHtml(projectName);
-  const safeSlug = escapeHtml(slug);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeName} · 已暂停访问</title>
+  <title>${safeName} · 暂不开放</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #fafafa; color: #18181b; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
-    .card { max-width: 440px; width: 100%; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 18px; padding: 30px; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06); }
+    .card { max-width: 420px; width: 100%; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 18px; padding: 30px; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06); }
     .badge { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
     .dot { width: 7px; height: 7px; border-radius: 999px; background: #f59e0b; }
     h1 { margin: 16px 0 8px; font-size: 19px; font-weight: 600; letter-spacing: -0.015em; }
     p { margin: 0; font-size: 13.5px; line-height: 1.65; color: #52525b; }
-    .meta { margin-top: 18px; padding: 12px 14px; border-radius: 12px; background: #f4f4f5; font-size: 12px; color: #52525b; font-family: ui-monospace, SFMono-Regular, monospace; display: flex; justify-content: space-between; }
-    .actions { margin-top: 20px; display: flex; gap: 10px; }
+    .hint { margin-top: 10px; font-size: 12px; color: #71717a; }
+    .actions { margin-top: 22px; display: flex; gap: 10px; }
     a { flex: 1; height: 38px; border-radius: 10px; text-decoration: none; font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; background: #18181b; color: #ffffff; }
     a:hover { opacity: 0.9; }
   </style>
 </head>
 <body>
   <div class="card" data-testid="app-paused-card">
-    <div class="badge"><span class="dot"></span>应用已暂停 · 0 MB 占用</div>
-    <h1>该应用已被作者暂停访问</h1>
-    <p>「${safeName}」的独立运行容器已按作者指令停止并释放 100% 内存资源。当作者在工作台点击「恢复上线」后，访问此链接将自动按需唤醒恢复服务。</p>
-    <div class="meta">
-      <span>slug: ${safeSlug}</span>
-      <span>HTTP 503</span>
-    </div>
+    <div class="badge"><span class="dot"></span>暂不开放</div>
+    <h1>应用当前暂不开放</h1>
+    <p>「${safeName}」已被作者暂时关闭访问，请稍后再试。</p>
+    <p class="hint">待作者在工作台恢复上线后，再次打开此链接即可自动恢复访问。</p>
     <div class="actions">
-      <a href="/">前往 Atoms 工作台</a>
+      <a href="/">返回 Atoms 首页</a>
     </div>
   </div>
 </body>
 </html>`;
 }
 
-function renderNotFoundHtml(slug: string): string {
+function renderNotFoundHtml(): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>应用未找到 · Atoms</title>
+  <title>未找到该应用 · Atoms</title>
   <style>
-    body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; background: #fafafa; color: #18181b; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
+    body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #fafafa; color: #18181b; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
     .card { max-width: 400px; width: 100%; background: #ffffff; border: 1px solid #e4e4e7; border-radius: 16px; padding: 28px; text-align: center; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06); }
     h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
     p { margin: 0; font-size: 13px; color: #71717a; line-height: 1.6; }
@@ -82,9 +78,9 @@ function renderNotFoundHtml(slug: string): string {
 </head>
 <body>
   <div class="card">
-    <h1>未找到该线上应用</h1>
-    <p>地址 /app/${escapeHtml(slug)} 对应的发布记录不存在或已被作者取消发布。</p>
-    <a href="/">返回 Atoms 工作台</a>
+    <h1>未找到该应用</h1>
+    <p>该访问链接不存在，或已被作者取消发布。</p>
+    <a href="/">返回 Atoms 首页</a>
   </div>
 </body>
 </html>`;
@@ -202,7 +198,7 @@ appProxyRoutes.all('/:slug/*', async (c) => {
     if (wantsJson) {
       return c.json({ error: 'Published application not found' }, 404);
     }
-    return c.html(renderNotFoundHtml(slug), 404);
+    return c.html(renderNotFoundHtml(), 404);
   }
 
   // Strictly enforce paused state: NEVER wake container while paused!
@@ -218,7 +214,7 @@ appProxyRoutes.all('/:slug/*', async (c) => {
         503,
       );
     }
-    return c.html(renderPausedHtml(deployment.project.name, slug), 503);
+    return c.html(renderPausedHtml(deployment.project.name), 503);
   }
 
   // Snapshot deployments live on /share/:slug

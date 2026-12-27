@@ -97,7 +97,7 @@ export function SharePage() {
             to="/"
             className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800"
           >
-            返回 Atoms-Demo 工作台
+            返回 Atoms 首页
           </Link>
         </div>
       </div>
@@ -122,20 +122,23 @@ export function SharePage() {
         <div className="max-w-md w-full rounded-2xl border border-zinc-200 bg-white p-7 shadow-sm">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-800">
             <PauseCircle className="w-3.5 h-3.5" />
-            <span>应用已暂停访问</span>
+            <span>暂不开放</span>
           </div>
           <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900">
-            该应用已被作者暂停访问
+            应用当前暂不开放
           </h1>
-          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-            「{data.projectName}」当前处于暂停状态。待作者在工作台恢复上线后即可重新访问。
+          <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+            「{data.projectName}」已被作者暂时关闭访问，请稍后再试。
+          </p>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-400">
+            待作者在工作台恢复上线后即可重新访问。
           </p>
           <div className="mt-5 flex items-center gap-2">
             <Link
               to="/"
               className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800"
             >
-              返回 Atoms 工作台
+              返回 Atoms 首页
             </Link>
           </div>
         </div>
@@ -147,7 +150,7 @@ export function SharePage() {
     return (
       <div className="h-screen flex items-center justify-center gap-2.5 bg-white text-zinc-500 text-sm">
         <Loader2 className="w-4 h-4 animate-spin" />
-        <span>正在跳转至独立全栈容器应用 /app/{data.slug}/ ...</span>
+        <span>正在打开应用...</span>
       </div>
     );
   }
@@ -176,7 +179,7 @@ export function SharePage() {
         <div className="flex items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white/95 backdrop-blur px-2.5 py-1.5 shadow-md text-[11.5px] text-zinc-700">
           <span className="inline-flex items-center gap-1.5 pl-1 pr-1.5 font-medium text-zinc-900">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            Built with Atoms-Demo
+            Made with Atoms
             <span className="font-mono text-[10.5px] text-zinc-400">v{data.versionNumber}</span>
           </span>
 
@@ -185,10 +188,11 @@ export function SharePage() {
             onClick={() => void handleFork()}
             disabled={forking}
             data-testid="share-fork-btn"
+            title="复制一份到我的工作区继续编辑"
             className="inline-flex items-center gap-1 rounded-full bg-zinc-900 text-white px-2.5 py-1 text-[11px] font-medium hover:bg-zinc-800 transition-colors cursor-pointer"
           >
             <GitFork className="w-3 h-3" />
-            <span>{forking ? 'Forking...' : 'Fork'}</span>
+            <span>{forking ? '复制中...' : '复制制作'}</span>
           </button>
 
           <Link

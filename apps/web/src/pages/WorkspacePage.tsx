@@ -356,7 +356,7 @@ export function WorkspacePage() {
       await loadProject(res.projectId);
       showToast(
         res.forked
-          ? `已自动 Fork 到个人工作区并保存为 v${res.versionNumber}`
+          ? `已为你复制为专属项目并保存为 v${res.versionNumber}`
           : `已保存为新版本 v${res.versionNumber}`,
       );
     } finally {
@@ -377,12 +377,7 @@ export function WorkspacePage() {
         navigate(`/project/${res.projectId}`, { replace: true });
       }
       await loadProject(res.projectId);
-      const urlPath = res.deployMode === 'container' ? `/app/${res.slug}/` : `/share/${res.slug}`;
-      showToast(
-        res.deployMode === 'container'
-          ? `已构建并发布独立全栈容器 v${res.versionNumber} 至 ${urlPath}`
-          : `已发布冻结快照 v${res.versionNumber} 到 ${urlPath}`,
-      );
+      showToast(`已发布上线（v${res.versionNumber}）`);
     } finally {
       setPublishing(false);
     }
@@ -392,21 +387,21 @@ export function WorkspacePage() {
     if (!currentProject) return;
     await trpc.deployment.pause.mutate({ projectId: currentProject.id, ownerToken });
     await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
-    showToast('已暂停线上访问并释放发布容器内存');
+    showToast('已暂停线上访问');
   }
 
   async function handleResumeDeployment() {
     if (!currentProject) return;
     await trpc.deployment.resume.mutate({ projectId: currentProject.id, ownerToken });
     await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
-    showToast('已恢复上线（访客打开链接将按需自动唤醒）');
+    showToast('已恢复上线，访客打开链接即可访问');
   }
 
   async function handleUnpublishDeployment() {
     if (!currentProject) return;
     await trpc.deployment.unpublish.mutate({ projectId: currentProject.id, ownerToken });
     await Promise.all([loadProject(currentProject.id), refreshProjectList()]);
-    showToast('已取消发布并清理独立发布容器');
+    showToast('已取消发布');
   }
 
   const executeChat = useCallback(
@@ -430,7 +425,7 @@ export function WorkspacePage() {
           case 'project_forked':
             activeProjectId = ev.projectId;
             didFork = true;
-            showToast(`已自动静默 Fork 到「${ev.projectName}」`);
+            showToast(`已自动复制为你的专属项目「${ev.projectName}」`);
             break;
           case 'project_renamed':
             setCurrentProject((prev) =>
@@ -449,7 +444,7 @@ export function WorkspacePage() {
             addCompactionStep({
               id: ev.stepId,
               type: 'compaction',
-              label: '上下文压缩',
+              label: '整理记忆',
               summary: `已归档 ${ev.newlyCompactedCount} 条早期对话`,
               content: ev.summary,
               status: 'success',
@@ -646,10 +641,10 @@ export function WorkspacePage() {
         prev && prev.id === res.projectId ? { ...prev, contextUsage: res.contextUsage } : prev,
       );
       showToast(
-        `已压缩归档 ${res.newlyCompactedCount} 条早期对话，上下文占比 ${res.contextUsage.percent.toFixed(1)}%`,
+        `已整理归档 ${res.newlyCompactedCount} 条早期对话，当前记忆占用 ${res.contextUsage.percent.toFixed(1)}%`,
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '上下文压缩失败');
+      showToast(err instanceof Error ? err.message : '整理对话记忆失败');
     } finally {
       setCompactingContext(false);
     }
@@ -672,7 +667,7 @@ export function WorkspacePage() {
         style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}
       >
         <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--focus-ring)' }} />
-        <span className="text-[13px] font-medium">正在初始化 Atoms 工作台...</span>
+        <span className="text-[13px] font-medium">正在进入 Atoms 工作台...</span>
       </div>
     );
   }

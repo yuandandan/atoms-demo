@@ -123,16 +123,18 @@ export function PublishModal({
     if (action === 'pause') {
       if (
         !window.confirm(
-          isContainerDeploy
-            ? '确定暂停线上访问吗？独立生产容器将立刻停止并释放 100% 内存，访客将看到「已暂停」提示页。'
-            : '确定暂停该公开分享链接吗？',
+          '确定暂停线上访问吗？暂停后访客将看到「暂不开放」提示页，你可以随时恢复上线。',
         )
       ) {
         return;
       }
     }
     if (action === 'unpublish') {
-      if (!window.confirm('确定取消发布吗？线上链接将失效，且独立发布容器与冻结目录将被清理。')) {
+      if (
+        !window.confirm(
+          '确定取消发布吗？线上访问链接将会失效，你的应用代码和编辑区数据不会受到影响。',
+        )
+      ) {
         return;
       }
     }
@@ -156,7 +158,8 @@ export function PublishModal({
     if (isPaused) {
       return {
         dot: '#f59e0b',
-        label: isContainerDeploy ? '已暂停 · 0 MB' : '已暂停访问',
+        label: '已暂停访问',
+        tooltip: '访客当前无法访问，已释放全部运行资源',
         color: 'var(--status-warning)',
       };
     }
@@ -165,26 +168,32 @@ export function PublishModal({
         return {
           dot: '#10b981',
           label: `已上线 · v${deployment.versionNumber}`,
+          tooltip: '独立云端托管运行中',
           color: 'var(--status-success)',
         };
       }
       if (runtime.status === 'running') {
-        const mem = runtime.stats ? ` · ${runtime.stats.memoryMb} MB` : '';
+        const mem = runtime.stats ? ` · ${Math.round(runtime.stats.memoryMb)} MB` : '';
         return {
           dot: '#10b981',
           label: `运行中${mem} · v${deployment.versionNumber}`,
+          tooltip: runtime.stats
+            ? `内存 ${runtime.stats.memoryMb}/${runtime.stats.memoryLimitMb} MB · CPU ${runtime.stats.cpuPercent}%`
+            : '线上运行中',
           color: 'var(--status-success)',
         };
       }
       return {
         dot: '#3b82f6',
-        label: `休眠待唤醒 · 0 MB · v${deployment.versionNumber}`,
+        label: `省电待唤醒 · v${deployment.versionNumber}`,
+        tooltip: '当前未占用内存，访客打开链接时秒级自动唤醒',
         color: 'var(--focus-ring)',
       };
     }
     return {
       dot: '#10b981',
-      label: `已上线 · 冻结版本 v${deployment.versionNumber}`,
+      label: `已上线 · v${deployment.versionNumber}`,
+      tooltip: '公开访问链接已生效',
       color: 'var(--status-success)',
     };
   })();
@@ -221,15 +230,11 @@ export function PublishModal({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {deployment
-                    ? '管理已发布应用'
-                    : isContainerDeploy
-                      ? '发布独立全栈容器'
-                      : '发布应用快照'}
+                  {deployment ? '管理已发布应用' : '发布应用上线'}
                 </h2>
               </div>
               <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                {projectName} · 工作区当前 v{currentVersion}
+                {projectName} · 当前版本 v{currentVersion}
               </p>
             </div>
           </div>
@@ -245,6 +250,11 @@ export function PublishModal({
 
         {/* Mode Banner */}
         <div
+          title={
+            isContainerDeploy
+              ? '发布时自动打包并部署至专属隔离空间（含后端接口与独立数据库），空闲自动休眠'
+              : '线上版本与编辑区隔离，随时可控更新'
+          }
           className="rounded-xl border p-3.5 flex items-start gap-2.5 text-[12px]"
           style={{
             backgroundColor: 'var(--bg-subtle)',
@@ -259,13 +269,13 @@ export function PublishModal({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                {isContainerDeploy ? '独立全栈容器 · Scale-to-Zero' : '静态快照隔离保护'}
+                {isContainerDeploy ? '独立云端托管' : '线上版本独立保护'}
               </span>
             </div>
             <p className="mt-0.5 leading-relaxed">
               {isContainerDeploy
-                ? '发布时自动执行 vite build 并冻结 dist + Hono 后端 + 独立 SQLite 至专属生产容器（仅 ~50MB）。空闲 5 分钟自动缩容归零释放内存，访客打开链接 1–2 秒自动唤醒。'
-                : '发布后将冻结当前版本文件至独立公开页。后续你在工作区继续与 AI 迭代或改动代码，不会影响已发布的线上页面，直到你主动点击 Update。'}
+                ? '独立云端托管 · 无人访问时自动省电休眠，访客打开链接时秒级自动唤醒。'
+                : '线上版本与编辑区相互独立，你继续修改不会影响访客当前看到的内容，确认满意后再点「更新线上版本」。'}
             </p>
           </div>
         </div>
@@ -275,6 +285,7 @@ export function PublishModal({
             <div className="flex items-center justify-between text-[12px]">
               <span
                 data-testid="publish-status-label"
+                title={statusPill.tooltip}
                 className="inline-flex items-center gap-1.5 font-medium"
                 style={{ color: statusPill.color }}
               >
@@ -452,18 +463,12 @@ export function PublishModal({
             {publishing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>
               {publishing
-                ? isContainerDeploy
-                  ? '构建并发布容器中...'
-                  : '发布中...'
+                ? '正在发布...'
                 : deployment
                   ? isOutdated
-                    ? `构建并更新至 v${currentVersion}`
-                    : isContainerDeploy
-                      ? '重新构建并发布'
-                      : '重新同步线上快照'
-                  : isContainerDeploy
-                    ? `构建并发布 v${currentVersion}`
-                    : `立即发布 v${currentVersion}`}
+                    ? `更新线上版本（v${currentVersion}）`
+                    : '更新线上版本'
+                  : '立即发布'}
             </span>
           </button>
         </div>

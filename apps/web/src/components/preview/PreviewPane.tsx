@@ -202,9 +202,9 @@ export function PreviewPane({
   }, [pushPreviewError, selectMode, setSelectMode, setSelectedElement]);
 
   const viewportOptions: Array<{ key: ViewportSize; label: string; icon: typeof Monitor }> = [
-    { key: 'desktop', label: 'Desktop', icon: Monitor },
-    { key: 'tablet', label: 'Tablet', icon: Tablet },
-    { key: 'mobile', label: 'Mobile', icon: Smartphone },
+    { key: 'desktop', label: '桌面', icon: Monitor },
+    { key: 'tablet', label: '平板', icon: Tablet },
+    { key: 'mobile', label: '手机', icon: Smartphone },
   ];
 
   const frameWidthClass =
@@ -281,18 +281,19 @@ export function PreviewPane({
           </div>
         </div>
 
-        {/* Fake Address Bar Pill */}
+        {/* Address Bar Pill */}
         <div
-          className="hidden md:flex items-center gap-1.5 h-7 px-3 rounded-md border text-[11.5px] font-mono max-w-[260px] truncate"
+          title={deploymentSlug ? `已发布链接：/share/${deploymentSlug}` : '实时互动预览'}
+          className="hidden md:flex items-center gap-1.5 h-7 px-3 rounded-md border text-[11.5px] max-w-[260px] truncate"
           style={{
             backgroundColor: 'var(--bg-subtle)',
             borderColor: 'var(--border-subtle)',
-            color: 'var(--text-muted)',
+            color: 'var(--text-secondary)',
           }}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
           <span className="truncate">
-            {deploymentSlug ? `/share/${deploymentSlug}` : `sandbox://${projectId.slice(0, 14)}`}
+            {deploymentSlug ? `/share/${deploymentSlug}` : '实时预览'}
           </span>
         </div>
 
@@ -301,6 +302,7 @@ export function PreviewPane({
           <button
             onClick={() => setSelectMode(!selectMode)}
             data-testid="select-element-btn"
+            title="在预览页点选任意区域进行定向修改"
             className="h-7 px-2.5 rounded-md border flex items-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2"
             style={{
               backgroundColor: selectMode ? 'var(--focus-soft)' : 'var(--bg-surface)',
@@ -309,7 +311,7 @@ export function PreviewPane({
             }}
           >
             <Crosshair className="w-3.5 h-3.5" />
-            <span>{selectMode ? '点选元素中...' : 'Select Element'}</span>
+            <span>{selectMode ? '点选元素中...' : '点选修改'}</span>
           </button>
 
           <a
@@ -458,10 +460,10 @@ export function PreviewPane({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span
-                    className="text-[11px] font-mono font-semibold uppercase"
+                    className="text-[11px] font-semibold"
                     style={{ color: 'var(--status-danger)' }}
                   >
-                    {latestError.source} error
+                    {latestError.source === 'compile' ? '页面构建报错' : '页面运行报错'}
                   </span>
                   {previewErrors.length > 1 && (
                     <span
@@ -501,7 +503,7 @@ export function PreviewPane({
                 }}
               >
                 <Wrench className="w-3 h-3" />
-                <span>Resolve</span>
+                <span>一键修复</span>
               </button>
             </div>
           </div>

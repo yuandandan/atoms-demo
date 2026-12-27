@@ -57,12 +57,12 @@ export function formatTokenCount(tokens: number): string {
 export function formatReasoningEffortLabel(effort: ReasoningEffort): string {
   switch (effort) {
     case 'none':
-      return 'Off';
+      return '极速直出';
     case 'low':
-      return 'Low';
+      return '快速响应';
     case 'medium':
-      return 'Medium';
+      return '均衡模式';
     case 'high':
-      return 'High';
+      return '深度思考';
   }
 }

@@ -8,12 +8,12 @@ import {
 import {
   ArrowRight,
   Box,
-  Camera,
   Database,
   Eye,
   Globe,
   Layers,
   PanelLeftOpen,
+  Rocket,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -50,10 +50,10 @@ interface LaunchpadViewProps {
 }
 
 const CAPABILITY_BADGES = [
-  { label: '多文件实时预览', icon: Layers, color: '#3b82f6' },
-  { label: 'Atoms Cloud 云端表', icon: Database, color: '#10b981' },
-  { label: '视觉识图', icon: Eye, color: '#8b5cf6' },
-  { label: '自动实拍配图', icon: Camera, color: '#f59e0b' },
+  { label: '实时可视化预览', icon: Layers, color: '#3b82f6' },
+  { label: '自带数据存储', icon: Database, color: '#10b981' },
+  { label: '看图做页面', icon: Eye, color: '#8b5cf6' },
+  { label: '一键发布分享', icon: Rocket, color: '#f59e0b' },
 ] as const;
 
 export function LaunchpadView({
@@ -208,7 +208,7 @@ export function LaunchpadView({
       totalMessageCount: 0,
       hasSummary: false,
       canCompact: false,
-      compactDisabledReason: '发送首条需求开始对话后即可查看完整上下文统计',
+      compactDisabledReason: '发送首条需求开始对话后，即可查看对话记忆统计',
       isEstimated: true,
       breakdown: {
         systemAndFilesTokens: baseSystemTokens,
@@ -313,7 +313,7 @@ export function LaunchpadView({
               style={{ color: 'var(--focus-ring)' }}
             >
               <PanelLeftOpen className="w-3.5 h-3.5" />
-              <span>切到双栏 IDE</span>
+              <span>进入工作台</span>
               <ArrowRight className="w-3 h-3" />
             </button>
           </div>
@@ -329,13 +329,13 @@ export function LaunchpadView({
             style={{ color: 'var(--text-primary)' }}
           >
             把想法变成
-            <span className="launchpad-hero-gradient">可运行的全栈应用</span>
+            <span className="launchpad-hero-gradient">可上线的真实应用</span>
           </h1>
           <p
             className="mt-2.5 text-[13.5px] sm:text-[14.5px] leading-relaxed"
             style={{ color: 'var(--text-secondary)' }}
           >
-            一句话或一张参考图，Planner 与 Engineer 协作完成架构、多文件代码、实拍配图与云端数据库
+            描述你的想法或上传一张参考图，自动完成界面设计、功能逻辑、实拍配图与云端发布
           </p>
 
           {/* Concise Capability Micro-Badges */}
@@ -369,6 +369,7 @@ export function LaunchpadView({
             type="button"
             data-testid="sandbox-mode-browser"
             onClick={() => setPreferredSandboxMode('browser')}
+            title="浏览器内即时运行 · 零服务器占用"
             className="rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer flex items-start gap-2.5 backdrop-blur-sm"
             style={{
               backgroundColor:
@@ -398,20 +399,20 @@ export function LaunchpadView({
                   className="text-[12.5px] font-semibold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  浏览器沙箱
+                  轻量网页
                 </span>
                 <span
-                  className="rounded-full px-1.5 py-px font-mono text-[10px]"
+                  className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                   style={{
                     backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-muted)',
+                    color: 'var(--text-secondary)',
                   }}
                 >
-                  Sandpack
+                  极速 · 免费
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                极速启动 · 零服务器算力 · 适合前端原型与高配额试玩
+                打开即用，适合品牌官网、作品集和交互原型，随时流畅体验
               </p>
             </div>
           </button>
@@ -423,8 +424,8 @@ export function LaunchpadView({
             onClick={() => containerAvailable && setPreferredSandboxMode('container')}
             title={
               containerAvailable
-                ? '独立 Linux Docker 容器隔离执行与真实编译自检'
-                : '本地未检测到 Docker，部署环境可用'
+                ? `独立隔离环境 · ${sandboxLimits?.cpus ?? 1}C / ${sandboxLimits?.memoryMb ?? 512}MB · 空闲自动休眠省资源`
+                : '当前环境未启用云端运行空间，部署至线上后可用'
             }
             className={`rounded-xl border px-3.5 py-2.5 text-left transition-all flex items-start gap-2.5 backdrop-blur-sm ${
               containerAvailable ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'
@@ -463,10 +464,10 @@ export function LaunchpadView({
                   className="text-[12.5px] font-semibold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  云端容器
+                  全栈应用
                 </span>
                 <span
-                  className="rounded-full px-1.5 py-px font-mono text-[10px]"
+                  className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                   style={{
                     backgroundColor: containerAvailable
                       ? 'var(--status-success-bg)'
@@ -474,15 +475,13 @@ export function LaunchpadView({
                     color: containerAvailable ? 'var(--status-success)' : 'var(--text-muted)',
                   }}
                 >
-                  {containerAvailable
-                    ? `Docker · ${sandboxLimits?.cpus ?? 0.5}C/${sandboxLimits?.memoryMb ?? 256}MB`
-                    : '本地未检测到 Docker'}
+                  {containerAvailable ? '独立后端 · 数据库' : '云端环境可用'}
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
                 {containerAvailable
-                  ? '独立 Docker 隔离 · 真实终端与 tsc 编译自检 · 空闲自动休眠回收'
-                  : '本地未检测到 Docker，部署环境可用（独立容器隔离 + tsc 自检）'}
+                  ? '配备独立云端运行空间、后端接口与数据库，适合预约、记账、登录等完整业务'
+                  : '部署至云端环境后可用，提供独立后端接口与数据库支持'}
               </p>
             </div>
           </button>

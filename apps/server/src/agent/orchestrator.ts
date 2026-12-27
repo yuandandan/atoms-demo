@@ -330,7 +330,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
     traceSteps.push({
       id: compactStepId,
       type: 'compaction',
-      label: '上下文压缩',
+      label: '整理记忆',
       summary: compactSummaryLabel,
       content: compactResult.summary,
       status: 'success',
@@ -410,7 +410,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       emit({
         type: 'agent_stage',
         agent: 'planner',
-        label: 'Planner 正在分析需求并拆解应用架构...',
+        label: '正在规划应用结构与功能方案...',
       });
 
       const plannerUserText = `Current workspace files:\n${formatWorkspaceSummary(workspace.files)}\n\nUser request:\n${userPromptWithContext}`;
@@ -467,7 +467,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
           id: `plan_${nanoid(8)}`,
           type: 'plan',
           agent: 'planner',
-          label: '架构规划',
+          label: '规划方案',
           content: plannerText.trim(),
           status: 'success',
           durationMs: Math.max(1, Date.now() - plannerStart),
@@ -512,10 +512,10 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       agent: 'engineer',
       label:
         request.mode === 'resolve'
-          ? 'Engineer 正在诊断报错并实施定向修复...'
+          ? '正在定位报错并进行定向修复...'
           : isContainerMode && containerReady
-            ? 'Engineer 正在云端容器编写多文件代码并进行编译自检...'
-            : 'Engineer 正在编写多文件代码并接入云端数据...',
+            ? '正在编写界面、交互与数据逻辑并自检...'
+            : '正在编写界面、交互与数据逻辑...',
     });
 
     const tools = createVfsTools(workspace, {

@@ -61,15 +61,15 @@ export function BuildingCanvas({
 
   const stageTitle = isStreaming
     ? stage === 'planner'
-      ? 'Planner 正在拆解应用架构与数据模型'
+      ? '正在规划页面结构与功能方案'
       : stage === 'engineer'
-        ? 'Engineer 正在编写多文件代码与样式'
-        : stageLabel || '正在连接智能体引擎...'
-    : '工作区画布已准备就绪';
+        ? '正在制作页面、样式与数据逻辑'
+        : stageLabel || '正在准备创作环境...'
+    : '应用画布已准备就绪';
 
   const stageSubtitle = isStreaming
-    ? '本轮多文件编码与编译完成后，将自动无缝切入实时交互预览'
-    : '在左侧输入你的应用想法，AI 将实时生成多文件代码与可交互预览';
+    ? '制作并自检完成后，将自动为你展示可交互的成品页面'
+    : '在左侧说出你的想法，马上为你生成可交互的真实应用';
 
   return (
     <div
@@ -139,11 +139,11 @@ export function BuildingCanvas({
             <span>
               {isStreaming
                 ? stage === 'planner'
-                  ? 'Planner · 架构规划'
+                  ? '正在规划方案'
                   : stage === 'engineer'
-                    ? 'Engineer · 实时编码'
-                    : 'AI Studio · 启动中'
-                : 'Atoms Live Sandbox'}
+                    ? '正在制作应用'
+                    : '正在准备空间'
+                : '实时预览画布'}
             </span>
           </span>
 
@@ -196,7 +196,7 @@ export function BuildingCanvas({
               className="text-[11px] font-medium mb-2 flex items-center justify-between"
               style={{ color: 'var(--text-muted)' }}
             >
-              <span>实时文件进度</span>
+              <span>正在更新的文件</span>
               <span className="font-mono tabular-nums">{liveFiles.length} 个文件</span>
             </div>
             <div className="flex flex-wrap gap-1.5">

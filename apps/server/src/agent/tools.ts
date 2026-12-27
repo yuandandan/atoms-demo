@@ -65,7 +65,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
       callbacks.onToolStart({
         toolCallId,
         name: 'listFiles',
-        label: '列出文件',
+        label: '查看目录',
         argsSummary: '工作区文件树',
       });
 
@@ -110,7 +110,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
       callbacks.onToolStart({
         toolCallId,
         name: 'readFile',
-        label: '读取文件',
+        label: '查看文件',
         argsSummary: displayPath,
         filePath: displayPath,
       });
@@ -185,7 +185,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
       callbacks.onToolStart({
         toolCallId,
         name: 'writeFile',
-        label: '写入文件',
+        label: '生成文件',
         argsSummary: displayPath,
         filePath: displayPath,
         detail: {
@@ -506,7 +506,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
       callbacks.onToolStart({
         toolCallId,
         name: 'searchImages',
-        label: '搜索图片',
+        label: '查找配图',
         argsSummary: `"${trimmedQuery}"`,
         detail: {
           kind: 'images',
@@ -615,7 +615,7 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
       callbacks.onToolStart({
         toolCallId,
         name: 'runCommand',
-        label: '执行命令',
+        label: '运行检查',
         argsSummary: trimmed,
         detail: {
           kind: 'command',

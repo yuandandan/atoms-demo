@@ -293,20 +293,21 @@ export function DatabasePane({
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <span
-                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+                  className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold"
+                  title="项目专属独立 SQLite 数据库 (data/app.db)"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <HardDrive className="w-3.5 h-3.5" style={{ color: 'var(--status-success)' }} />
-                  <span>项目 SQLite (app.db)</span>
+                  <span>应用数据表</span>
                 </span>
                 <span
-                  className="rounded px-1.5 py-px font-mono text-[10px]"
+                  className="rounded px-1.5 py-px text-[10px] font-medium"
                   style={{
                     backgroundColor: 'var(--status-success-bg)',
                     color: 'var(--status-success)',
                   }}
                 >
-                  独立库
+                  独立数据库
                 </span>
               </div>
 
@@ -317,8 +318,8 @@ export function DatabasePane({
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {sqliteExists
-                      ? 'app.db 已创建，暂未建表'
-                      : '后端通过 server/db.ts 建表后将在此实时展示'}
+                      ? '数据库已就绪，建表后将在此展示'
+                      : '应用写入业务数据后，数据表将在此实时展示'}
                   </div>
                 ) : (
                   sqliteTables.map((tbl) => {
@@ -371,10 +372,11 @@ export function DatabasePane({
               style={{ borderColor: 'var(--border-subtle)' }}
             >
               <span
-                className="text-[11px] font-semibold uppercase tracking-wider"
+                className="text-[11.5px] font-semibold"
+                title="云端免配置数据存储集合"
                 style={{ color: 'var(--text-muted)' }}
               >
-                Atoms Cloud 集合
+                云端数据集合
               </span>
               <button
                 type="button"
@@ -383,7 +385,7 @@ export function DatabasePane({
                   setAddError(null);
                   setShowAddModal(true);
                 }}
-                title="新建 Atoms Cloud 集合并插入记录"
+                title="新建数据集合并添加记录"
                 className="p-1 rounded hover:bg-black/5 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
@@ -397,7 +399,7 @@ export function DatabasePane({
                   className="px-2.5 py-5 text-center text-[11.5px]"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  暂无云端集合
+                  暂无数据集合
                 </div>
               ) : (
                 collections.map((col) => {
@@ -452,34 +454,32 @@ export function DatabasePane({
         >
           <div className="flex items-center gap-2 min-w-0">
             <span
-              className="font-mono text-[12.5px] font-semibold truncate"
+              className="font-mono text-[13px] font-semibold truncate"
+              title={
+                activeTarget
+                  ? activeTarget.source === 'sqlite'
+                    ? `SQLite 数据表：data/app.db · ${activeTarget.name}`
+                    : `云端数据集合：${activeTarget.name}`
+                  : '应用数据管理'
+              }
               style={{ color: 'var(--text-primary)' }}
             >
-              {activeTarget
-                ? activeTarget.source === 'sqlite'
-                  ? `app.db.${activeTarget.name}`
-                  : `atoms_cloud.${activeTarget.name}`
-                : isContainerProject
-                  ? 'SQLite / Atoms Cloud DB'
-                  : 'Atoms Cloud DB'}
+              {activeTarget ? activeTarget.name : '应用数据'}
             </span>
             {activeTarget && (
               <span
-                className="rounded-full px-2 py-0.5 text-[10px] font-mono font-medium"
+                className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                 style={{
                   backgroundColor: isSqliteActive ? 'var(--status-success-bg)' : 'var(--bg-subtle)',
                   color: isSqliteActive ? 'var(--status-success)' : 'var(--text-secondary)',
                 }}
               >
-                {isSqliteActive ? 'SQLite' : 'Cloud'}
+                {isSqliteActive ? '独立库' : '云端集合'}
               </span>
             )}
             {activeTarget && (
-              <span
-                className="text-[11px] font-mono tabular-nums"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {rowCount} rows
+              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {rowCount} 条记录
               </span>
             )}
           </div>
@@ -583,20 +583,9 @@ export function DatabasePane({
                 className="mt-1.5 text-[12.5px] max-w-md leading-relaxed"
                 style={{ color: 'var(--text-muted)' }}
               >
-                {isContainerProject ? (
-                  <>
-                    后端通过 <code className="font-mono">server/db.ts</code> 写入独立{' '}
-                    <code className="font-mono">data/app.db</code> SQLite 的表和记录，以及前端调用{' '}
-                    <code className="font-mono">db.create()</code>{' '}
-                    的云端集合，都会在此实时可视化展示。
-                  </>
-                ) : (
-                  <>
-                    生成的应用调用预置 SDK{' '}
-                    <code className="font-mono">db.create(collection, data)</code>{' '}
-                    写入的任何业务记录都会实时同步在此展示，你也可以点击右上角「新增记录」手动注入测试数据。
-                  </>
-                )}
+                {isContainerProject
+                  ? '应用写入的业务数据表与记录都会实时同步在此展示，方便随时查看、筛选和管理。'
+                  : '应用保存的每一条业务记录都会实时同步在此展示，你也可以点击右上角「新增记录」手动添加测试数据。'}
               </p>
             </div>
           ) : isSqliteActive ? (
@@ -664,7 +653,7 @@ export function DatabasePane({
                           <button
                             type="button"
                             onClick={() => void handleDeleteSqliteRow(row.rowId)}
-                            title="删除该 SQLite 行"
+                            title="删除此条记录"
                             className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
                             style={{ color: 'var(--status-danger)' }}
                           >
@@ -800,7 +789,7 @@ export function DatabasePane({
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                新增 Atoms Cloud 记录
+                新增数据记录
               </h3>
               <button
                 type="button"
@@ -817,7 +806,7 @@ export function DatabasePane({
                 className="block text-[12px] font-medium mb-1"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Collection 集合名称
+                数据集合名称
               </label>
               <input
                 value={newCollectionName}
@@ -887,7 +876,7 @@ export function DatabasePane({
                 }}
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>写入集合</span>
+                <span>保存记录</span>
               </button>
             </div>
           </form>

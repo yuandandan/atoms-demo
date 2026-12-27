@@ -112,10 +112,10 @@ export function computeContextUsage(input: ComputeContextUsageInput): ContextUsa
 
   if (input.isExample) {
     canCompact = false;
-    compactDisabledReason = '预置示例为只读，发送消息 Fork 后可使用压缩';
+    compactDisabledReason = '演示案例为只读状态，直接对话复制为你的项目后即可使用';
   } else if (activeMessageCount < MIN_MESSAGES_FOR_MANUAL_COMPACT) {
     canCompact = false;
-    compactDisabledReason = `未压缩对话不足 ${MIN_MESSAGES_FOR_MANUAL_COMPACT} 条，暂无需压缩`;
+    compactDisabledReason = `当前对话较短（不足 ${MIN_MESSAGES_FOR_MANUAL_COMPACT} 条），暂无需整理`;
   }
 
   return {

@@ -67,10 +67,11 @@ const STATUS_META: Record<
 function formatIdleAgo(iso?: string): string {
   if (!iso) return '—';
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-  if (diffSec < 60) return `${diffSec}s 前活跃`;
+  if (diffSec < 15) return '刚刚活跃';
+  if (diffSec < 60) return `${diffSec} 秒前活跃`;
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m 前活跃`;
-  return `${Math.floor(mins / 60)}h 前活跃`;
+  if (mins < 60) return `${mins} 分钟前活跃`;
+  return `${Math.floor(mins / 60)} 小时前活跃`;
 }
 
 export function SandboxPoolPopover({
@@ -177,7 +178,7 @@ export function SandboxPoolPopover({
           setOpen(next);
           if (next) void fetchPool(false);
         }}
-        title="查看全局 Docker 沙箱与线上发布容器池（共享 LRU 治理）"
+        title="管理云端运行空间（空闲自动休眠，不占资源）"
         className="h-8 px-2.5 rounded-lg border flex items-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
         style={{
           backgroundColor: open ? 'var(--bg-hover)' : 'var(--bg-surface)',
@@ -197,7 +198,7 @@ export function SandboxPoolPopover({
           }}
         />
         <Server className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden md:inline">容器池</span>
+        <span className="hidden md:inline">云端空间</span>
         <span
           className="font-mono text-[11px] tabular-nums font-semibold"
           style={{ color: 'var(--text-primary)' }}
@@ -237,7 +238,7 @@ export function SandboxPoolPopover({
                     className="text-[12.5px] font-semibold"
                     style={{ color: 'var(--text-primary)' }}
                   >
-                    云端隔离容器池
+                    云端运行空间
                   </span>
                   <span
                     className="rounded-full px-1.5 py-px font-mono text-[10.5px] tabular-nums"
@@ -246,11 +247,11 @@ export function SandboxPoolPopover({
                       color: 'var(--text-secondary)',
                     }}
                   >
-                    {activeSlots}/{maxRunning} 活跃
+                    {activeSlots}/{maxRunning} 运行中
                   </span>
                 </div>
                 <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                  开发容器与线上发布容器共享配额 · LRU 自动休眠
+                  空闲时自动休眠节省资源，再次打开时自动唤醒
                 </div>
               </div>
             </div>
@@ -258,7 +259,7 @@ export function SandboxPoolPopover({
             <button
               type="button"
               onClick={() => void fetchPool(false)}
-              title="刷新容器池状态"
+              title="刷新运行空间状态"
               className="h-7 w-7 rounded-lg border flex items-center justify-center cursor-pointer hover:bg-[var(--bg-hover)] shrink-0"
               style={{
                 borderColor: 'var(--border-subtle)',
@@ -271,19 +272,18 @@ export function SandboxPoolPopover({
 
           {/* Governance Policy Strip */}
           <div
-            className="mt-2.5 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2 text-[10.5px] font-mono"
+            title={`工程配额：${limits.cpus} vCPU · ${limits.memoryMb}MB 内存 · ${limits.pidsLimit} 进程上限 · 空闲自动回收`}
+            className="mt-2.5 rounded-lg px-2.5 py-2 flex items-center gap-1.5 text-[11px]"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               color: 'var(--text-secondary)',
             }}
           >
-            <span className="inline-flex items-center gap-1">
-              <Cpu className="w-3 h-3" style={{ color: 'var(--focus-ring)' }} />
-              {limits.cpus}C · {limits.memoryMb}MB · {limits.pidsLimit} PIDs
-            </span>
-            <span style={{ color: 'var(--text-muted)' }}>
-              {Math.round(limits.idlePauseAfterSec / 60)}m暂停 ·{' '}
-              {Math.round(limits.idleStopAfterSec / 60)}m休眠 · Scale-to-Zero
+            <Cpu className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--focus-ring)' }} />
+            <span className="truncate">
+              单空间 {limits.memoryMb}MB · {Math.round(limits.idlePauseAfterSec / 60)} 分钟暂停 ·{' '}
+              {Math.round(limits.idleStopAfterSec / 60)} 分钟休眠 ·{' '}
+              {Math.round(limits.idleDestroyAfterSec / 60)} 分钟回收
             </span>
           </div>
 
@@ -297,9 +297,9 @@ export function SandboxPoolPopover({
                   color: 'var(--text-muted)',
                 }}
               >
-                当前暂无已创建的 Docker 容器实例
+                当前暂无运行中的云端空间
                 <div className="mt-1 text-[11px] opacity-80">
-                  在启动台选择「云端容器」创建项目或发布全栈应用即可分配隔离容器
+                  在启动台选择「全栈应用」创建或发布项目后，将自动分配专属空间
                 </div>
               </div>
             ) : (
@@ -332,6 +332,7 @@ export function SandboxPoolPopover({
                     <div className="flex items-start justify-between gap-2">
                       <button
                         type="button"
+                        title={`运行实例：${item.containerName}`}
                         onClick={() => {
                           onSelectProject(item.projectId);
                           setOpen(false);
@@ -340,7 +341,7 @@ export function SandboxPoolPopover({
                       >
                         <div className="flex items-center gap-1.5">
                           <span
-                            className="shrink-0 rounded px-1.5 py-px text-[9.5px] font-semibold"
+                            className="shrink-0 rounded px-1.5 py-px text-[10px] font-medium"
                             style={{
                               backgroundColor: isProd
                                 ? 'var(--focus-soft)'
@@ -348,10 +349,10 @@ export function SandboxPoolPopover({
                               color: isProd ? 'var(--focus-ring)' : 'var(--status-success)',
                             }}
                           >
-                            {isProd ? '线上' : '开发'}
+                            {isProd ? '已发布' : '编辑中'}
                           </span>
                           <span
-                            className="text-[12.5px] font-semibold truncate max-w-[150px] group-hover:underline"
+                            className="text-[12.5px] font-semibold truncate max-w-[160px] group-hover:underline"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             {item.projectName || item.projectId.slice(0, 12)}
@@ -362,10 +363,10 @@ export function SandboxPoolPopover({
                           />
                         </div>
                         <div
-                          className="mt-0.5 text-[10.5px] font-mono truncate"
+                          className="mt-0.5 text-[11px] truncate"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          {item.containerName} · {formatIdleAgo(item.lastActiveAt)}
+                          {formatIdleAgo(item.lastActiveAt)}
                         </div>
                       </button>
 
@@ -380,18 +381,27 @@ export function SandboxPoolPopover({
                           className="w-1.5 h-1.5 rounded-full"
                           style={{ backgroundColor: isDeployPaused ? '#f59e0b' : meta.dotColor }}
                         />
-                        {isDeployPaused ? '作者暂停' : meta.label}
+                        {isDeployPaused ? '已暂停访问' : meta.label}
                       </span>
                     </div>
 
                     {/* Memory telemetry bar */}
-                    <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums">
-                      <span style={{ color: 'var(--text-secondary)' }}>
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                      <span
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={
+                          item.status === 'running' && item.stats
+                            ? `内存 ${item.stats.memoryMb}/${item.stats.memoryLimitMb} MB · CPU ${item.stats.cpuPercent}%`
+                            : item.status === 'paused' && item.stats
+                              ? `内存 ${item.stats.memoryMb}/${item.stats.memoryLimitMb} MB · CPU 0%`
+                              : '运行内存已完全释放，应用代码与数据完整保留'
+                        }
+                      >
                         {item.status === 'running' && item.stats
-                          ? `${item.stats.memoryMb}/${item.stats.memoryLimitMb} MB · ${item.stats.cpuPercent}% CPU`
+                          ? `内存 ${Math.round(item.stats.memoryMb)} / ${item.stats.memoryLimitMb} MB`
                           : item.status === 'paused' && item.stats
-                            ? `${item.stats.memoryMb}/${item.stats.memoryLimitMb} MB · 0% CPU`
-                            : '0 MB · 内存已 100% 释放'}
+                            ? `内存 ${Math.round(item.stats.memoryMb)} MB · 已冻结`
+                            : '未占用内存 · 数据已保留'}
                       </span>
                       <div className="flex items-center gap-1">
                         {isBusy ? (
@@ -421,7 +431,7 @@ export function SandboxPoolPopover({
                               <button
                                 type="button"
                                 onClick={() => void runProdAction(itemKey, item.slug!, 'stop')}
-                                title="休眠发布容器（Scale-to-Zero 释放内存）"
+                                title="进入省电休眠（释放内存，访问时自动唤醒）"
                                 className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                 style={{
                                   borderColor: 'var(--border-subtle)',
@@ -436,7 +446,7 @@ export function SandboxPoolPopover({
                               <button
                                 type="button"
                                 onClick={() => void runProdAction(itemKey, item.slug!, 'start')}
-                                title="唤醒线上发布容器"
+                                title="唤醒线上空间"
                                 className="px-1.5 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
                                 style={{
                                   backgroundColor: 'var(--accent-bg)',
@@ -450,7 +460,7 @@ export function SandboxPoolPopover({
                             <button
                               type="button"
                               onClick={() => void runProdAction(itemKey, item.slug!, 'destroy')}
-                              title="移除发布容器实例（保留冻结产物，下次访问自动重建）"
+                              title="清理运行实例（代码与数据保留，访问时自动重建）"
                               className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
                               style={{ color: 'var(--status-danger)' }}
                             >
@@ -466,7 +476,7 @@ export function SandboxPoolPopover({
                                   onClick={() =>
                                     void runDevAction(itemKey, item.projectId, 'pause')
                                   }
-                                  title="暂停容器（CPU 0%，毫秒唤醒）"
+                                  title="暂停运行（秒级恢复）"
                                   className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                   style={{
                                     borderColor: 'var(--border-subtle)',
@@ -479,7 +489,7 @@ export function SandboxPoolPopover({
                                 <button
                                   type="button"
                                   onClick={() => void runDevAction(itemKey, item.projectId, 'stop')}
-                                  title="休眠容器（释放 100% 内存）"
+                                  title="进入省电休眠（释放内存，数据完整保留）"
                                   className="px-1.5 py-0.5 rounded border text-[10.5px] inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--bg-hover)]"
                                   style={{
                                     borderColor: 'var(--border-subtle)',
@@ -529,7 +539,7 @@ export function SandboxPoolPopover({
                               <button
                                 type="button"
                                 onClick={() => void runDevAction(itemKey, item.projectId, 'start')}
-                                title="唤醒容器"
+                                title="唤醒空间"
                                 className="px-1.5 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1 cursor-pointer"
                                 style={{
                                   backgroundColor: 'var(--accent-bg)',
@@ -543,7 +553,7 @@ export function SandboxPoolPopover({
                             <button
                               type="button"
                               onClick={() => void runDevAction(itemKey, item.projectId, 'destroy')}
-                              title="销毁容器实例（保留项目源码与数据库）"
+                              title="清理运行实例（代码与数据完整保留）"
                               className="p-1 rounded hover:bg-red-500/10 cursor-pointer"
                               style={{ color: 'var(--status-danger)' }}
                             >
