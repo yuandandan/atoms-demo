@@ -1,4 +1,4 @@
-import { type FileMap, PROTECTED_FILES } from '@atoms-demo/shared';
+import { type FileMap, PROTECTED_FILES, pickDefaultOpenFile } from '@atoms-demo/shared';
 import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { javascript } from '@codemirror/lang-javascript';
@@ -69,11 +69,16 @@ function buildFileTree(paths: string[]): TreeNode[] {
 
 function getLanguageExtension(filePath: string) {
   if (filePath.endsWith('.tsx')) return javascript({ jsx: true, typescript: true });
-  if (filePath.endsWith('.ts')) return javascript({ typescript: true });
+  if (filePath.endsWith('.ts') || filePath.endsWith('.mts'))
+    return javascript({ typescript: true });
   if (filePath.endsWith('.jsx')) return javascript({ jsx: true });
-  if (filePath.endsWith('.js')) return javascript();
+  if (filePath.endsWith('.js') || filePath.endsWith('.mjs') || filePath.endsWith('.cjs')) {
+    return javascript();
+  }
   if (filePath.endsWith('.css')) return css();
-  if (filePath.endsWith('.html')) return html();
+  if (filePath.endsWith('.html') || filePath.endsWith('.vue') || filePath.endsWith('.svelte')) {
+    return html();
+  }
   if (filePath.endsWith('.json')) return json();
   return [];
 }
@@ -182,12 +187,7 @@ export function CodePane({ files, saving, onChangeFile, onSaveVersion }: CodePan
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
 
   const tree = useMemo(() => buildFileTree(Object.keys(files)), [files]);
-  const activePath =
-    files[selectedFile] !== undefined
-      ? selectedFile
-      : files['src/App.tsx'] !== undefined
-        ? 'src/App.tsx'
-        : Object.keys(files)[0] || '';
+  const activePath = files[selectedFile] !== undefined ? selectedFile : pickDefaultOpenFile(files);
 
   const activeContent = activePath ? (files[activePath] ?? '') : '';
   const isProtected = PROTECTED_FILES.has(activePath);

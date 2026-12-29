@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const depsRoot = '/opt/sandbox-deps';
+const depsRoot = process.env.SANDBOX_DEPS_ROOT || '/opt/sandbox';
 const lucideDir = path.join(depsRoot, 'node_modules', 'lucide-react');
 const esbuildBin = path.join(depsRoot, 'node_modules', '.bin', 'esbuild');
 const pkgJsonPath = path.join(lucideDir, 'package.json');

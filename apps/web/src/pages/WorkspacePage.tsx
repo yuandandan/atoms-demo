@@ -333,17 +333,25 @@ export function WorkspacePage() {
 
   async function handleRollbackVersion(versionNumber: number) {
     if (!currentProject) return;
-    const res = await trpc.version.rollback.mutate({
-      projectId: currentProject.id,
-      ownerToken,
-      targetVersion: versionNumber,
-    });
-    await refreshProjectList();
-    if (res.forked) {
-      navigate(`/project/${res.projectId}`, { replace: true });
+    try {
+      const res = await trpc.version.rollback.mutate({
+        projectId: currentProject.id,
+        ownerToken,
+        targetVersion: versionNumber,
+      });
+      await refreshProjectList();
+      if (res.forked) {
+        navigate(`/project/${res.projectId}`, { replace: true });
+      }
+      await loadProject(res.projectId);
+      if (currentProject.sandboxMode === 'container') {
+        bumpPreviewNonce();
+      }
+      showToast(`已回滚至 v${versionNumber} 并生成新版本 v${res.versionNumber}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '回滚失败，请重试');
+      throw err;
     }
-    await loadProject(res.projectId);
-    showToast(`已回滚至 v${versionNumber} 并生成新版本 v${res.versionNumber}`);
   }
 
   async function handleSaveManualCode() {
@@ -360,11 +368,16 @@ export function WorkspacePage() {
         navigate(`/project/${res.projectId}`, { replace: true });
       }
       await loadProject(res.projectId);
+      if (currentProject.sandboxMode === 'container') {
+        bumpPreviewNonce();
+      }
       showToast(
         res.forked
           ? `已为你复制为专属项目并保存为 v${res.versionNumber}`
           : `已保存为新版本 v${res.versionNumber}`,
       );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存失败，请重试');
     } finally {
       setSavingCode(false);
     }

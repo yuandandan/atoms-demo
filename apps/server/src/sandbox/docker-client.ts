@@ -496,9 +496,9 @@ export class DockerClient {
         AttachStdout: true,
         AttachStderr: true,
         Tty: false,
-        WorkingDir: '/workspace',
+        WorkingDir: '/opt/sandbox/workspace',
         Env: [
-          'PATH=/opt/sandbox-deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+          'PATH=/opt/sandbox/workspace/node_modules/.bin:/opt/sandbox/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
           'NODE_OPTIONS=--max-old-space-size=256',
           'CI=true',
           ...(options?.extraEnv ?? []),

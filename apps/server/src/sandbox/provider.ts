@@ -13,6 +13,7 @@ export interface SandboxExecResult {
   output: string;
   truncated: boolean;
   error?: string;
+  mutatesPackages?: boolean;
 }
 
 export interface SandboxEndpoint {
@@ -36,8 +37,13 @@ export interface SandboxProvider {
   restart(projectId: string, files?: FileMap, ownerToken?: string): Promise<SandboxStateInfo>;
   destroy(projectId: string, removeFiles?: boolean): Promise<SandboxStateInfo>;
   syncFiles(projectId: string, files: FileMap): Promise<void>;
-  upsertFile(projectId: string, filePath: string, content: string): Promise<void>;
-  deleteFile(projectId: string, filePath: string): Promise<void>;
+  upsertFile(
+    projectId: string,
+    filePath: string,
+    content: string,
+    fullFiles?: FileMap,
+  ): Promise<void>;
+  deleteFile(projectId: string, filePath: string, fullFiles?: FileMap): Promise<void>;
   exec(projectId: string, command: string, timeoutMs?: number): Promise<SandboxExecResult>;
   getLogs(projectId: string, tail?: number): Promise<string>;
   getPoolSummary(ownerToken: string): Promise<SandboxPoolSummary>;

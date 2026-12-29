@@ -22,8 +22,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppDataBridge } from '../../lib/db-bridge';
 import {
   SANDPACK_BASE_OPTIONS,
-  SANDPACK_CUSTOM_SETUP,
   buildSandpackFiles,
+  resolveSandpackConfig,
 } from '../../lib/sandpack-files';
 import { type ViewportSize, useWorkspaceStore } from '../../stores/workspace';
 import { BuildingCanvas } from '../launchpad/BuildingCanvas';
@@ -137,11 +137,12 @@ export function PreviewPane({
     streaming,
   } = useWorkspaceStore();
 
+  const sandpackConfig = useMemo(() => resolveSandpackConfig(files), [files]);
   const sandpackFiles = useMemo(() => buildSandpackFiles(files, projectId), [files, projectId]);
 
-  // Keep a stable initial files snapshot per (projectId, previewNonce) so SandpackProvider
-  // does not tear down and recreate its bundler iframe on incremental edits.
-  const providerKey = `${projectId}-${previewNonce}`;
+  // Keep a stable initial files snapshot per (projectId, previewNonce, template, deps) so SandpackProvider
+  // does not tear down on code edits, but cleanly remounts when framework or package dependencies change.
+  const providerKey = `${projectId}-${previewNonce}-${sandpackConfig.template}-${sandpackConfig.depsKey}`;
   const [bridgeReady, setBridgeReady] = useState(false);
   const [manualPeekPreview, setManualPeekPreview] = useState(false);
 
@@ -384,9 +385,9 @@ export function PreviewPane({
           {Object.keys(initialSandpackFiles).length > 0 && (
             <SandpackProvider
               key={providerKey}
-              template="react-ts"
+              template={sandpackConfig.template}
               files={initialSandpackFiles}
-              customSetup={SANDPACK_CUSTOM_SETUP}
+              customSetup={sandpackConfig.customSetup}
               options={SANDPACK_BASE_OPTIONS}
             >
               <SandpackLiveBridge

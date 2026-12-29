@@ -1,17 +1,50 @@
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { type FileMap, normalizeVfsPath } from '@atoms-demo/shared';
+import {
+  type FileMap,
+  type FrontendFramework,
+  detectEntryScript,
+  detectFrontendFramework,
+  normalizeVfsPath,
+  parsePackageJsonDependencies,
+} from '@atoms-demo/shared';
 import { sandboxConfig } from './config.js';
 
 const SAFE_PROJECT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
-/** Files generated & owned by the container runtime (never overwritten/deleted by user VFS) */
+/**
+ * Packages pre-installed in the parent `/opt/sandbox/node_modules` layer of the base image.
+ * Excluded from disk `package.json` dependencies so incremental `npm install` never re-downloads them.
+ */
+export const PREINSTALLED_SANDBOX_PACKAGES = new Set<string>([
+  '@hono/node-server',
+  'hono',
+  'lucide-react',
+  'react',
+  'react-dom',
+  'svelte',
+  'vue',
+  'zod',
+  '@sveltejs/vite-plugin-svelte',
+  '@types/node',
+  '@types/react',
+  '@types/react-dom',
+  '@vitejs/plugin-react',
+  '@vitejs/plugin-vue',
+  'tsx',
+  'typescript',
+  'vite',
+  'vue-tsc',
+]);
+
+/** Files generated & owned by the container runtime (never overwritten/deleted directly by raw VFS) */
 const CONTAINER_SCAFFOLD_FILES = new Set([
   'vite.config.ts',
   'tsconfig.json',
   'index.html',
+  '.atoms-env.d.ts',
   'server/runtime.ts',
 ]);
 
@@ -59,9 +92,32 @@ export function getHostDeploymentDir(slug: string): string {
   return path.posix.join(sandboxConfig.hostDeploymentsDir.replace(/\\/g, '/'), safe);
 }
 
-function buildContainerViteConfig(): string {
-  return `import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+export function buildContainerViteConfig(framework: FrontendFramework): string {
+  let pluginImport = '';
+  let pluginsExpr = '[]';
+  let optimizeDepsBlock = '';
+
+  if (framework === 'react') {
+    pluginImport = `import react from '@vitejs/plugin-react';\n`;
+    pluginsExpr = '[react()]';
+    optimizeDepsBlock = `  optimizeDeps: {
+    include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+  },`;
+  } else if (framework === 'vue') {
+    pluginImport = `import vue from '@vitejs/plugin-vue';\n`;
+    pluginsExpr = '[vue()]';
+    optimizeDepsBlock = `  optimizeDeps: {
+    include: ['vue'],
+  },`;
+  } else if (framework === 'svelte') {
+    pluginImport = `import { svelte } from '@sveltejs/vite-plugin-svelte';\n`;
+    pluginsExpr = '[svelte()]';
+    optimizeDepsBlock = `  optimizeDeps: {
+    include: ['svelte'],
+  },`;
+  }
+
+  return `${pluginImport}import { defineConfig } from 'vite';
 
 const projectId = process.env.ATOMS_PROJECT_ID || '';
 const explicitBase = process.env.ATOMS_BASE_PATH || '';
@@ -71,14 +127,14 @@ const sandboxApiPrefix = projectId ? \`/sandbox/\${projectId}/api\` : '/api';
 export default defineConfig({
   base,
   cacheDir: '/tmp/.vite',
-  plugins: [react()],
+  plugins: ${pluginsExpr},
   server: {
     host: '0.0.0.0',
     port: 5173,
     strictPort: true,
     allowedHosts: true,
     fs: {
-      allow: ['/workspace', '/opt/sandbox-deps'],
+      allow: ['/opt/sandbox/workspace', '/opt/sandbox/node_modules', '/workspace'],
     },
     proxy: {
       [sandboxApiPrefix]: {
@@ -92,40 +148,78 @@ export default defineConfig({
       },
     },
   },
-  optimizeDeps: {
-    include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
-  },
-});
+${optimizeDepsBlock ? `${optimizeDepsBlock}\n` : ''}});
 `;
 }
 
-function buildContainerTsConfig(): string {
+export function buildContainerTsConfig(framework: FrontendFramework): string {
+  const compilerOptions: Record<string, unknown> = {
+    target: 'ES2022',
+    lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+    module: 'ESNext',
+    moduleResolution: 'Bundler',
+    strict: true,
+    noUnusedLocals: false,
+    noUnusedParameters: false,
+    skipLibCheck: true,
+    noEmit: true,
+    isolatedModules: true,
+    esModuleInterop: true,
+    resolveJsonModule: true,
+    allowSyntheticDefaultImports: true,
+  };
+
+  if (framework === 'react') {
+    compilerOptions.jsx = 'react-jsx';
+  } else if (framework === 'vue') {
+    compilerOptions.jsx = 'preserve';
+    compilerOptions.jsxImportSource = 'vue';
+  }
+
   return `${JSON.stringify(
     {
-      compilerOptions: {
-        target: 'ES2022',
-        lib: ['ES2022', 'DOM', 'DOM.Iterable'],
-        module: 'ESNext',
-        moduleResolution: 'Bundler',
-        jsx: 'react-jsx',
-        strict: true,
-        noUnusedLocals: false,
-        noUnusedParameters: false,
-        skipLibCheck: true,
-        noEmit: true,
-        isolatedModules: true,
-        esModuleInterop: true,
-        resolveJsonModule: true,
-        allowSyntheticDefaultImports: true,
-      },
-      include: ['src', 'server'],
+      compilerOptions,
+      include: ['src', 'server', '.atoms-env.d.ts'],
     },
     null,
     2,
   )}\n`;
 }
 
-function buildContainerPackageJson(vfsPackageJson?: string): string {
+export function buildContainerEnvDts(): string {
+  return `/// <reference types="vite/client" />
+
+declare module '*.vue' {
+  import type { DefineComponent } from 'vue';
+  const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>;
+  export default component;
+}
+
+declare module '*.svelte' {
+  const component: unknown;
+  export default component;
+}
+`;
+}
+
+export function extractExtraDependencies(
+  rawPackageJson: string | undefined,
+): Record<string, string> {
+  const parsed = parsePackageJsonDependencies(rawPackageJson);
+  const extra: Record<string, string> = {};
+  for (const [name, version] of Object.entries(parsed)) {
+    if (!PREINSTALLED_SANDBOX_PACKAGES.has(name)) {
+      extra[name] = version;
+    }
+  }
+  return extra;
+}
+
+export function buildContainerPackageJson(
+  framework: FrontendFramework,
+  vfsPackageJson?: string,
+  extraOverrideDeps?: Record<string, string>,
+): string {
   let name = 'atoms-generated-app';
   if (vfsPackageJson) {
     try {
@@ -137,6 +231,17 @@ function buildContainerPackageJson(vfsPackageJson?: string): string {
       // ignore invalid package.json
     }
   }
+
+  const extraDeps: Record<string, string> = {
+    ...extractExtraDependencies(vfsPackageJson),
+    ...(extraOverrideDeps ?? {}),
+  };
+  const sortedExtraDeps = Object.fromEntries(
+    Object.entries(extraDeps).sort(([a], [b]) => a.localeCompare(b)),
+  );
+
+  const typecheckCmd = framework === 'vue' ? 'vue-tsc --noEmit' : 'tsc --noEmit';
+
   return `${JSON.stringify(
     {
       name,
@@ -145,26 +250,10 @@ function buildContainerPackageJson(vfsPackageJson?: string): string {
       type: 'module',
       scripts: {
         dev: 'vite --host 0.0.0.0 --port 5173 --strictPort',
-        typecheck: 'tsc --noEmit',
+        typecheck: typecheckCmd,
         build: 'vite build',
       },
-      dependencies: {
-        '@hono/node-server': '^1.14.0',
-        hono: '^4.7.4',
-        'lucide-react': '^0.468.0',
-        react: '^18.3.1',
-        'react-dom': '^18.3.1',
-        zod: '^3.24.2',
-      },
-      devDependencies: {
-        '@types/node': '^22.14.0',
-        '@types/react': '^18.3.20',
-        '@types/react-dom': '^18.3.5',
-        '@vitejs/plugin-react': '^4.3.4',
-        tsx: '^4.19.3',
-        typescript: '^5.8.3',
-        vite: '^6.2.5',
-      },
+      dependencies: sortedExtraDeps,
     },
     null,
     2,
@@ -305,14 +394,271 @@ export function startServer(app: Hono): void {
 `;
 }
 
+/**
+ * Framework-agnostic preview bridge for non-React projects (Vue 3 / Svelte / Vanilla).
+ * Captures runtime errors & unhandled rejections and powers Select Element mode with zero React imports.
+ */
+export function buildFrameworkAgnosticPreviewBridge(): string {
+  return `// Protected Atoms Preview Bridge — framework-agnostic edition (Vue / Svelte / Vanilla).
+const BRIDGE_PREFIX = 'ATOMS_BRIDGE:';
+
+function postToHost(payload: Record<string, unknown>) {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ prefix: BRIDGE_PREFIX, ...payload }, '*');
+    }
+  } catch {
+    // Ignore cross-origin restrictions if embedded outside workspace
+  }
+}
+
+function getDomPath(el: Element): string {
+  const parts: string[] = [];
+  let cur: Element | null = el;
+  let depth = 0;
+  while (cur && cur.tagName.toLowerCase() !== 'html' && depth < 5) {
+    const tag = cur.tagName.toLowerCase();
+    const id = cur.id ? \`#\${cur.id}\` : '';
+    const firstClass =
+      typeof cur.className === 'string' && cur.className.trim()
+        ? \`.\${cur.className.trim().split(/\\s+/)[0]}\`
+        : '';
+    parts.unshift(\`\${tag}\${id || firstClass}\`);
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return parts.join(' > ');
+}
+
+let bridgeInitialized = false;
+
+export function initPreviewBridge() {
+  if (bridgeInitialized || typeof window === 'undefined') return;
+  bridgeInitialized = true;
+
+  window.addEventListener('error', (event) => {
+    postToHost({
+      type: 'RUNTIME_ERROR',
+      error: {
+        source: 'runtime',
+        message: event.message || 'Uncaught runtime error',
+        stack: event.error?.stack || undefined,
+        file: event.filename || undefined,
+        line: event.lineno || undefined,
+        column: event.colno || undefined,
+      },
+    });
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    const message =
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === 'string'
+          ? reason
+          : 'Unhandled promise rejection';
+    postToHost({
+      type: 'RUNTIME_ERROR',
+      error: {
+        source: 'unhandledrejection',
+        message,
+        stack: reason instanceof Error ? reason.stack : undefined,
+      },
+    });
+  });
+
+  let selectMode = false;
+  let overlay: HTMLDivElement | null = null;
+  let badge: HTMLDivElement | null = null;
+
+  function ensureOverlay() {
+    if (overlay) return;
+    overlay = document.createElement('div');
+    overlay.id = '__atoms_select_overlay__';
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      pointerEvents: 'none',
+      zIndex: '2147483646',
+      border: '2px solid #2563EB',
+      backgroundColor: 'rgba(37, 99, 235, 0.10)',
+      borderRadius: '6px',
+      transition: 'all 75ms ease-out',
+      display: 'none',
+    });
+
+    badge = document.createElement('div');
+    Object.assign(badge.style, {
+      position: 'absolute',
+      top: '-24px',
+      left: '-2px',
+      backgroundColor: '#2563EB',
+      color: '#FFFFFF',
+      fontSize: '11px',
+      fontWeight: '600',
+      fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+      padding: '2px 7px',
+      borderRadius: '4px',
+      whiteSpace: 'nowrap',
+      boxShadow: '0 2px 6px rgba(15, 23, 42, 0.18)',
+    });
+    overlay.appendChild(badge);
+    document.body.appendChild(overlay);
+  }
+
+  function hideOverlay() {
+    if (overlay) overlay.style.display = 'none';
+  }
+
+  function handleMouseMove(e: MouseEvent) {
+    if (!selectMode) return;
+    const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    if (!target || target === overlay || overlay?.contains(target)) return;
+    ensureOverlay();
+    const rect = target.getBoundingClientRect();
+    if (!overlay || !badge) return;
+    overlay.style.display = 'block';
+    overlay.style.top = \`\${rect.top}px\`;
+    overlay.style.left = \`\${rect.left}px\`;
+    overlay.style.width = \`\${rect.width}px\`;
+    overlay.style.height = \`\${rect.height}px\`;
+    const tag = target.tagName.toLowerCase();
+    const textSnippet = (target.innerText || target.textContent || '').trim().slice(0, 24);
+    badge.textContent = textSnippet ? \`<\${tag}> "\${textSnippet}"\` : \`<\${tag}>\`;
+  }
+
+  function handleClick(e: MouseEvent) {
+    if (!selectMode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    if (!target || target === overlay || overlay?.contains(target)) return;
+
+    selectMode = false;
+    document.body.style.cursor = '';
+    hideOverlay();
+
+    postToHost({
+      type: 'ELEMENT_SELECTED',
+      info: {
+        tagName: target.tagName.toLowerCase(),
+        text: (target.innerText || target.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
+        className: typeof target.className === 'string' ? target.className.slice(0, 300) : '',
+        domPath: getDomPath(target),
+        id: target.id || undefined,
+        ariaLabel: target.getAttribute('aria-label') || undefined,
+      },
+    });
+  }
+
+  function handleKeyDown(e: KeyboardEvent) {
+    if (selectMode && e.key === 'Escape') {
+      selectMode = false;
+      document.body.style.cursor = '';
+      hideOverlay();
+      postToHost({ type: 'SELECT_MODE_CANCELLED' });
+    }
+  }
+
+  window.addEventListener('mousemove', handleMouseMove, true);
+  window.addEventListener('click', handleClick, true);
+  window.addEventListener('keydown', handleKeyDown, true);
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || data.prefix !== BRIDGE_PREFIX) return;
+    if (data.type === 'TOGGLE_SELECT_MODE') {
+      selectMode = Boolean(data.enabled);
+      document.body.style.cursor = selectMode ? 'crosshair' : '';
+      if (!selectMode) hideOverlay();
+    }
+  });
+
+  postToHost({ type: 'BRIDGE_READY' });
+}
+`;
+}
+
 function extractTitle(html: string | undefined): string {
   if (!html) return 'Atoms Container Preview';
   const match = html.match(/<title>([^<]{1,120})<\/title>/i);
   return match?.[1]?.trim() || 'Atoms Container Preview';
 }
 
-function buildContainerIndexHtml(projectId: string, publicIndexHtml?: string): string {
-  const title = extractTitle(publicIndexHtml);
+function detectExpectedMountId(
+  files: FileMap,
+  entryScript: string,
+  framework: FrontendFramework,
+): string {
+  const entryRel = entryScript.replace(/^\/+/, '');
+  const entryCode = files[entryRel] ?? '';
+  const mountMatch =
+    entryCode.match(/\.mount\(\s*['"]#([a-zA-Z0-9_-]+)['"]\s*\)/) ??
+    entryCode.match(/getElementById\(\s*['"]([a-zA-Z0-9_-]+)['"]\s*\)/) ??
+    entryCode.match(/querySelector\(\s*['"]#([a-zA-Z0-9_-]+)['"]\s*\)/);
+  if (mountMatch?.[1]) {
+    return mountMatch[1];
+  }
+  return framework === 'vue' || framework === 'svelte' ? 'app' : 'root';
+}
+
+export function buildContainerIndexHtml(
+  projectId: string,
+  files: FileMap,
+  framework: FrontendFramework,
+): string {
+  const entryScript = detectEntryScript(files, framework);
+  const entryRel = entryScript.replace(/^\/+/, '');
+  const hasEntryFile = files[entryRel] !== undefined;
+  const expectedMountId = detectExpectedMountId(files, entryScript, framework);
+
+  const userIndexHtml = files['index.html'];
+  const publicIndexHtml = files['public/index.html'];
+  const sourceHtml = userIndexHtml ?? publicIndexHtml;
+
+  // If user/AI authored a custom `index.html` (e.g. vanilla HTML/Canvas/Vue custom shell),
+  // preserve its body & head content while injecting __ATOMS_PROJECT_ID__, Tailwind CDN (if absent),
+  // mount container (if missing), and entry module script (if absent).
+  if (userIndexHtml && /<html[\s>]/i.test(userIndexHtml) && /<body[\s>]/i.test(userIndexHtml)) {
+    let html = userIndexHtml;
+    const projectIdSnippet = `<script>window.__ATOMS_PROJECT_ID__ = ${JSON.stringify(projectId)};</script>`;
+    const tailwindSnippet = `<script src="https://cdn.tailwindcss.com"></script>`;
+
+    if (!html.includes('__ATOMS_PROJECT_ID__')) {
+      html = /<\/head>/i.test(html)
+        ? html.replace(/<\/head>/i, `    ${projectIdSnippet}\n  </head>`)
+        : `${projectIdSnippet}\n${html}`;
+    }
+
+    if (!html.includes('cdn.tailwindcss.com') && !html.includes('@tailwindcss')) {
+      html = /<\/head>/i.test(html)
+        ? html.replace(/<\/head>/i, `    ${tailwindSnippet}\n  </head>`)
+        : `${tailwindSnippet}\n${html}`;
+    }
+
+    if (
+      hasEntryFile &&
+      expectedMountId &&
+      !new RegExp(`id=["']${expectedMountId}["']`, 'i').test(html) &&
+      framework !== 'vanilla'
+    ) {
+      html = html.replace(/<body([^>]*)>/i, `<body$1>\n    <div id="${expectedMountId}"></div>`);
+    }
+
+    const hasModuleScript = /<script[^>]*type=["']module["'][^>]*src=/i.test(html);
+    if (!hasModuleScript && hasEntryFile) {
+      html = /<\/body>/i.test(html)
+        ? html.replace(
+            /<\/body>/i,
+            `    <script type="module" src="${entryScript}"></script>\n  </body>`,
+          )
+        : `${html}\n<script type="module" src="${entryScript}"></script>\n`;
+    }
+
+    return html;
+  }
+
+  const title = extractTitle(sourceHtml);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
   <head>
@@ -343,9 +689,8 @@ function buildContainerIndexHtml(projectId: string, publicIndexHtml?: string): s
     </script>
   </head>
   <body class="bg-white text-zinc-900 antialiased selection:bg-blue-600/15 selection:text-blue-900">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+    <div id="${expectedMountId}"></div>
+${hasEntryFile ? `    <script type="module" src="${entryScript}"></script>\n` : ''}  </body>
 </html>
 `;
 }
@@ -495,7 +840,7 @@ async function writeTextFileIfChanged(absPath: string, content: string): Promise
 async function collectRelativeFiles(dir: string, baseDir: string, out: Set<string>): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
-    // Never touch pre-warmed node_modules symlink, build dist, git, or persistent SQLite data/
+    // Never touch project-local node_modules, build dist, git, or persistent SQLite data/
     if (
       entry.name === 'node_modules' ||
       entry.name === '.git' ||
@@ -514,14 +859,61 @@ async function collectRelativeFiles(dir: string, baseDir: string, out: Set<strin
   }
 }
 
+async function syncFrameworkScaffolding(
+  workspaceDir: string,
+  projectId: string,
+  files: FileMap,
+  preserveDiskExtraDeps: boolean,
+): Promise<void> {
+  const framework = detectFrontendFramework(files);
+  let extraOverrideDeps: Record<string, string> | undefined;
+  if (preserveDiskExtraDeps) {
+    const diskPkg = await fs
+      .readFile(path.join(workspaceDir, 'package.json'), 'utf8')
+      .catch(() => undefined);
+    extraOverrideDeps = extractExtraDependencies(diskPkg);
+  }
+
+  await writeTextFileIfChanged(
+    path.join(workspaceDir, 'package.json'),
+    buildContainerPackageJson(framework, files['package.json'], extraOverrideDeps),
+  );
+  await writeTextFileIfChanged(
+    path.join(workspaceDir, 'vite.config.ts'),
+    buildContainerViteConfig(framework),
+  );
+  await writeTextFileIfChanged(
+    path.join(workspaceDir, 'tsconfig.json'),
+    buildContainerTsConfig(framework),
+  );
+  await writeTextFileIfChanged(path.join(workspaceDir, '.atoms-env.d.ts'), buildContainerEnvDts());
+  await writeTextFileIfChanged(
+    path.join(workspaceDir, 'index.html'),
+    buildContainerIndexHtml(projectId, files, framework),
+  );
+  if (framework !== 'react') {
+    await writeTextFileIfChanged(
+      path.join(workspaceDir, 'src', 'lib', 'preview-bridge.ts'),
+      buildFrameworkAgnosticPreviewBridge(),
+    );
+  } else if (files['src/lib/preview-bridge.ts']) {
+    await writeTextFileIfChanged(
+      path.join(workspaceDir, 'src', 'lib', 'preview-bridge.ts'),
+      files['src/lib/preview-bridge.ts'],
+    );
+  }
+}
+
 /**
- * Writes the full project VFS snapshot plus protected container Vite/TS/Server scaffolding to disk.
- * Preserves node_modules symlink, dist/, and persistent data/app.db across syncs.
+ * Writes the full project VFS snapshot plus framework-aware container Vite/TS/Server scaffolding to disk.
+ * Preserves project-local node_modules/, dist/, and persistent data/app.db across syncs.
+ * Fails loudly if deleting stale files or writing target files fails (never silently ignores I/O errors).
  */
 export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Promise<string> {
   const workspaceDir = getSandboxWorkspaceDir(projectId);
   await fs.mkdir(path.join(workspaceDir, 'data'), { recursive: true });
 
+  const framework = detectFrontendFramework(files);
   const desiredFiles = new Map<string, string>();
   let hasServerFiles = false;
 
@@ -536,16 +928,21 @@ export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Pr
     if (relPath === 'package.json') continue;
     if (relPath === 'src/lib/db.ts') continue;
     if (relPath === 'src/lib/api.ts') continue;
+    if (relPath === 'src/lib/preview-bridge.ts' && framework !== 'react') continue;
     desiredFiles.set(relPath, content);
   }
 
-  // Always inject container-hardened runtime scaffolding & dual-transport DB SDK
-  desiredFiles.set('package.json', buildContainerPackageJson(files['package.json']));
-  desiredFiles.set('vite.config.ts', buildContainerViteConfig());
-  desiredFiles.set('tsconfig.json', buildContainerTsConfig());
-  desiredFiles.set('index.html', buildContainerIndexHtml(projectId, files['public/index.html']));
+  // Inject framework-aware container scaffolding & dual-transport DB SDK
+  desiredFiles.set('package.json', buildContainerPackageJson(framework, files['package.json']));
+  desiredFiles.set('vite.config.ts', buildContainerViteConfig(framework));
+  desiredFiles.set('tsconfig.json', buildContainerTsConfig(framework));
+  desiredFiles.set('.atoms-env.d.ts', buildContainerEnvDts());
+  desiredFiles.set('index.html', buildContainerIndexHtml(projectId, files, framework));
   desiredFiles.set('src/lib/db.ts', buildContainerDbSdk(projectId));
 
+  if (framework !== 'react') {
+    desiredFiles.set('src/lib/preview-bridge.ts', buildFrameworkAgnosticPreviewBridge());
+  }
   if (hasServerFiles || files['src/lib/api.ts'] !== undefined) {
     desiredFiles.set('src/lib/api.ts', buildContainerApiClientTs());
   }
@@ -558,7 +955,14 @@ export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Pr
   await collectRelativeFiles(workspaceDir, workspaceDir, existingOnDisk);
   for (const rel of existingOnDisk) {
     if (!desiredFiles.has(rel)) {
-      await fs.rm(path.join(workspaceDir, rel), { force: true }).catch(() => {});
+      try {
+        await fs.rm(path.join(workspaceDir, rel), { force: true });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT') {
+          throw err;
+        }
+      }
     }
   }
 
@@ -573,15 +977,32 @@ export async function syncWorkspaceToDisk(projectId: string, files: FileMap): Pr
 
 /**
  * Incrementally writes a single updated VFS file into the container workspace (triggers Vite HMR / tsx watch).
+ * When `fullFiles` is provided, also hot-updates framework scaffolding (`vite.config.ts`, `tsconfig.json`, `index.html`)
+ * so switching from the default React starter to Vue 3 / Svelte / Vanilla takes effect live.
  */
 export async function upsertWorkspaceFileOnDisk(
   projectId: string,
   rawPath: string,
   content: string,
+  fullFiles?: FileMap,
 ): Promise<void> {
   const normalized = normalizeVfsPath(rawPath);
   if (!normalized.ok) return;
   const relPath = normalized.path;
+  const workspaceDir = getSandboxWorkspaceDir(projectId);
+  await fs.mkdir(path.join(workspaceDir, 'data'), { recursive: true });
+
+  if (relPath === 'index.html' || relPath === 'public/index.html') {
+    const filesSnapshot: FileMap = fullFiles
+      ? { ...fullFiles, [relPath]: content }
+      : { [relPath]: content };
+    if (relPath === 'public/index.html') {
+      await writeTextFileIfChanged(path.join(workspaceDir, 'public', 'index.html'), content);
+    }
+    await syncFrameworkScaffolding(workspaceDir, projectId, filesSnapshot, true);
+    return;
+  }
+
   if (
     CONTAINER_SCAFFOLD_FILES.has(relPath) ||
     relPath === 'src/lib/db.ts' ||
@@ -590,22 +1011,12 @@ export async function upsertWorkspaceFileOnDisk(
     return;
   }
 
-  const workspaceDir = getSandboxWorkspaceDir(projectId);
-  await fs.mkdir(path.join(workspaceDir, 'data'), { recursive: true });
-
   if (relPath === 'package.json') {
-    await writeTextFileIfChanged(
-      path.join(workspaceDir, 'package.json'),
-      buildContainerPackageJson(content),
-    );
+    const filesSnapshot: FileMap = fullFiles
+      ? { ...fullFiles, 'package.json': content }
+      : { 'package.json': content };
+    await syncFrameworkScaffolding(workspaceDir, projectId, filesSnapshot, true);
     return;
-  }
-
-  if (relPath === 'public/index.html') {
-    await writeTextFileIfChanged(
-      path.join(workspaceDir, 'index.html'),
-      buildContainerIndexHtml(projectId, content),
-    );
   }
 
   if (relPath.startsWith('server/')) {
@@ -622,12 +1033,25 @@ export async function upsertWorkspaceFileOnDisk(
   const targetAbs = path.resolve(workspaceDir, relPath);
   if (!targetAbs.startsWith(`${workspaceDir}${path.sep}`)) return;
   await writeTextFileIfChanged(targetAbs, content);
+
+  if (fullFiles) {
+    await syncFrameworkScaffolding(
+      workspaceDir,
+      projectId,
+      { ...fullFiles, [relPath]: content },
+      true,
+    );
+  }
 }
 
 /**
- * Incrementally deletes a VFS file from the container workspace.
+ * Incrementally deletes a VFS file from the container workspace and refreshes framework scaffolding if needed.
  */
-export async function deleteWorkspaceFileOnDisk(projectId: string, rawPath: string): Promise<void> {
+export async function deleteWorkspaceFileOnDisk(
+  projectId: string,
+  rawPath: string,
+  fullFiles?: FileMap,
+): Promise<void> {
   const normalized = normalizeVfsPath(rawPath);
   if (!normalized.ok) return;
   const relPath = normalized.path;
@@ -642,7 +1066,24 @@ export async function deleteWorkspaceFileOnDisk(projectId: string, rawPath: stri
   const workspaceDir = getSandboxWorkspaceDir(projectId);
   const targetAbs = path.resolve(workspaceDir, relPath);
   if (!targetAbs.startsWith(`${workspaceDir}${path.sep}`)) return;
-  await fs.rm(targetAbs, { force: true }).catch(() => {});
+  await fs.rm(targetAbs, { force: true });
+
+  if (fullFiles) {
+    await syncFrameworkScaffolding(workspaceDir, projectId, fullFiles, true);
+  }
+}
+
+/**
+ * Reads project-specific extra dependencies installed into the container workspace's disk package.json.
+ */
+export async function readExtraDependenciesFromDisk(
+  projectId: string,
+): Promise<Record<string, string>> {
+  const workspaceDir = getSandboxWorkspaceDir(projectId);
+  const raw = await fs
+    .readFile(path.join(workspaceDir, 'package.json'), 'utf8')
+    .catch(() => undefined);
+  return extractExtraDependencies(raw);
 }
 
 /**
@@ -657,6 +1098,15 @@ async function pathExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isRealDirectory(p: string): Promise<boolean> {
+  try {
+    const st = await fs.lstat(p);
+    return st.isDirectory() && !st.isSymbolicLink();
   } catch {
     return false;
   }
@@ -680,7 +1130,7 @@ function tryCheckpointSqlite(dbFilePath: string): void {
 }
 
 /**
- * Freezes built production assets (dist/, server/, package.json) from a dev workspace
+ * Freezes built production assets (dist/, server/, package.json, incremental node_modules/) from a dev workspace
  * into an isolated deployment directory (/app/deployments/<slug>).
  * Preserves existing production data/app.db on re-publish so live user data is never overwritten.
  */
@@ -719,7 +1169,15 @@ export async function freezeDeploymentFiles(projectId: string, slug: string): Pr
     await fs.copyFile(srcPkg, path.join(deployDir, 'package.json'));
   }
 
-  // 4. Initial SQLite seed ONLY on first publish; preserve live production data/app.db on updates
+  // 4. Carry over project-local incremental node_modules/ if extra packages were installed
+  const srcNodeModules = path.join(workspaceDir, 'node_modules');
+  const dstNodeModules = path.join(deployDir, 'node_modules');
+  await fs.rm(dstNodeModules, { recursive: true, force: true });
+  if (await isRealDirectory(srcNodeModules)) {
+    await fs.cp(srcNodeModules, dstNodeModules, { recursive: true });
+  }
+
+  // 5. Initial SQLite seed ONLY on first publish; preserve live production data/app.db on updates
   const srcDb = path.join(workspaceDir, 'data', 'app.db');
   const dstDb = path.join(deployDir, 'data', 'app.db');
   if (!(await pathExists(dstDb)) && (await pathExists(srcDb))) {

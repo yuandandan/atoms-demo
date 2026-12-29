@@ -7,8 +7,8 @@ import { useAppDataBridge } from '../lib/db-bridge';
 import { getOwnerToken } from '../lib/owner-token';
 import {
   SANDPACK_BASE_OPTIONS,
-  SANDPACK_CUSTOM_SETUP,
   buildSandpackFiles,
+  resolveSandpackConfig,
 } from '../lib/sandpack-files';
 import { trpc } from '../lib/trpc';
 
@@ -45,6 +45,11 @@ export function StandalonePreviewPage() {
       });
   }, [projectId]);
 
+  const sandpackConfig = useMemo(() => {
+    if (!files) return null;
+    return resolveSandpackConfig(files);
+  }, [files]);
+
   const sandpackFiles = useMemo(() => {
     if (!files || !projectId) return {};
     return buildSandpackFiles(files, projectId);
@@ -75,9 +80,9 @@ export function StandalonePreviewPage() {
       className={`h-screen w-screen overflow-hidden relative bg-white ${bridgeReady ? 'atoms-preview-ready' : ''}`}
     >
       <SandpackProvider
-        template="react-ts"
+        template={sandpackConfig?.template ?? 'react-ts'}
         files={sandpackFiles}
-        customSetup={SANDPACK_CUSTOM_SETUP}
+        customSetup={sandpackConfig?.customSetup}
         options={SANDPACK_BASE_OPTIONS}
       >
         <SandpackPreview

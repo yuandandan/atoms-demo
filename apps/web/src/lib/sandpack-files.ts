@@ -1,4 +1,11 @@
-import type { FileMap } from '@atoms-demo/shared';
+import {
+  type FileMap,
+  type FrontendFramework,
+  detectEntryScript,
+  detectFrontendFramework,
+  parsePackageJsonDependencies,
+} from '@atoms-demo/shared';
+import type { SandpackPredefinedTemplate } from '@codesandbox/sandpack-react';
 
 export const SANDPACK_EXTERNAL_RESOURCES = ['https://cdn.tailwindcss.com'];
 
@@ -15,6 +22,85 @@ export const SANDPACK_BASE_OPTIONS = {
   recompileDelay: 250,
   externalResources: SANDPACK_EXTERNAL_RESOURCES,
 };
+
+/** Server-only or build-only packages that should not be passed into client Sandpack dependencies */
+const SERVER_OR_BUILD_ONLY_PKGS = new Set<string>([
+  'hono',
+  '@hono/node-server',
+  'vite',
+  'tsx',
+  'typescript',
+  'vue-tsc',
+  '@vitejs/plugin-react',
+  '@vitejs/plugin-vue',
+  '@sveltejs/vite-plugin-svelte',
+  '@types/node',
+  '@types/react',
+  '@types/react-dom',
+]);
+
+export interface ResolvedSandpackConfig {
+  framework: FrontendFramework;
+  template: SandpackPredefinedTemplate;
+  customSetup: {
+    entry: string;
+    dependencies: Record<string, string>;
+  };
+  depsKey: string;
+}
+
+/**
+ * Resolves the appropriate Sandpack template, entry file, and merged client dependencies
+ * based on the project's VFS files and package.json.
+ */
+export function resolveSandpackConfig(files: FileMap): ResolvedSandpackConfig {
+  const framework = detectFrontendFramework(files);
+  const pkgDeps = parsePackageJsonDependencies(files['package.json']);
+
+  const dependencies: Record<string, string> = {};
+  if (framework === 'react') {
+    dependencies['lucide-react'] = '^0.468.0';
+  }
+  for (const [name, version] of Object.entries(pkgDeps)) {
+    if (SERVER_OR_BUILD_ONLY_PKGS.has(name)) continue;
+    if (name.startsWith('@types/')) continue;
+    dependencies[name] = version;
+  }
+
+  let template: SandpackPredefinedTemplate = 'react-ts';
+  let entry = '/index.tsx';
+
+  if (framework === 'vue') {
+    template = 'vue-ts';
+    entry = '/src/atoms-entry.ts';
+    if (!dependencies.vue) {
+      dependencies.vue = '^3.5.13';
+    }
+  } else if (framework === 'svelte') {
+    template = 'svelte';
+    entry = '/src/atoms-entry.ts';
+  } else if (framework === 'vanilla') {
+    template = 'vanilla-ts';
+    entry = '/src/atoms-entry.ts';
+  }
+
+  const sortedDeps = Object.fromEntries(
+    Object.entries(dependencies).sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const depsKey = Object.entries(sortedDeps)
+    .map(([k, v]) => `${k}@${v}`)
+    .join(',');
+
+  return {
+    framework,
+    template,
+    customSetup: {
+      entry,
+      dependencies: sortedDeps,
+    },
+    depsKey,
+  };
+}
 
 /**
  * Bridge-aware Atoms Cloud SDK injected into Sandpack previews so iframe apps
@@ -115,29 +201,206 @@ export const db = {
 `;
 
 /**
- * Converts project VFS FileMap (relative paths like "src/App.tsx")
- * to Sandpack's leading-slash format ("/src/App.tsx") and injects runtime DB bridge.
+ * Framework-agnostic preview bridge for non-React Sandpack runtimes (Vue 3 / Svelte / Vanilla).
  */
-export function buildSandpackFiles(
-  files: FileMap,
-  projectId: string,
-): Record<string, { code: string }> {
-  const result: Record<string, { code: string }> = {};
+const FRAMEWORK_AGNOSTIC_BRIDGE_CODE = `// Protected Atoms Preview Bridge — framework-agnostic edition
+const BRIDGE_PREFIX = 'ATOMS_BRIDGE:';
 
-  for (const [rawPath, content] of Object.entries(files)) {
-    const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-    if (normalized === '/package.json') continue;
-    result[normalized] = { code: content };
+function postToHost(payload: Record<string, unknown>) {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ prefix: BRIDGE_PREFIX, ...payload }, '*');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function getDomPath(el: Element): string {
+  const parts: string[] = [];
+  let cur: Element | null = el;
+  let depth = 0;
+  while (cur && cur.tagName.toLowerCase() !== 'html' && depth < 5) {
+    const tag = cur.tagName.toLowerCase();
+    const id = cur.id ? \`#\${cur.id}\` : '';
+    const firstClass =
+      typeof cur.className === 'string' && cur.className.trim()
+        ? \`.\${cur.className.trim().split(/\\s+/)[0]}\`
+        : '';
+    parts.unshift(\`\${tag}\${id || firstClass}\`);
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return parts.join(' > ');
+}
+
+let bridgeInitialized = false;
+
+export function initPreviewBridge() {
+  if (bridgeInitialized || typeof window === 'undefined') return;
+  bridgeInitialized = true;
+
+  window.addEventListener('error', (event) => {
+    postToHost({
+      type: 'RUNTIME_ERROR',
+      error: {
+        source: 'runtime',
+        message: event.message || 'Uncaught runtime error',
+        stack: event.error?.stack || undefined,
+        file: event.filename || undefined,
+        line: event.lineno || undefined,
+        column: event.colno || undefined,
+      },
+    });
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    const message =
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === 'string'
+          ? reason
+          : 'Unhandled promise rejection';
+    postToHost({
+      type: 'RUNTIME_ERROR',
+      error: {
+        source: 'unhandledrejection',
+        message,
+        stack: reason instanceof Error ? reason.stack : undefined,
+      },
+    });
+  });
+
+  let selectMode = false;
+  let overlay: HTMLDivElement | null = null;
+  let badge: HTMLDivElement | null = null;
+
+  function ensureOverlay() {
+    if (overlay) return;
+    overlay = document.createElement('div');
+    overlay.id = '__atoms_select_overlay__';
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      pointerEvents: 'none',
+      zIndex: '2147483646',
+      border: '2px solid #2563EB',
+      backgroundColor: 'rgba(37, 99, 235, 0.10)',
+      borderRadius: '6px',
+      transition: 'all 75ms ease-out',
+      display: 'none',
+    });
+    badge = document.createElement('div');
+    Object.assign(badge.style, {
+      position: 'absolute',
+      top: '-24px',
+      left: '-2px',
+      backgroundColor: '#2563EB',
+      color: '#FFFFFF',
+      fontSize: '11px',
+      fontWeight: '600',
+      fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+      padding: '2px 7px',
+      borderRadius: '4px',
+      whiteSpace: 'nowrap',
+      boxShadow: '0 2px 6px rgba(15, 23, 42, 0.18)',
+    });
+    overlay.appendChild(badge);
+    document.body.appendChild(overlay);
   }
 
-  // Always use the bridge-enabled DB SDK inside Sandpack iframe
-  result['/src/lib/db.ts'] = { code: BRIDGE_DB_SDK_CODE };
+  function hideOverlay() {
+    if (overlay) overlay.style.display = 'none';
+  }
 
-  // Inject runtime project ID module and upload-asset bridge executed before src/main.tsx
-  result['/src/lib/atoms-env.ts'] = {
-    code: `const w = window as unknown as Record<string, unknown>;
+  window.addEventListener(
+    'mousemove',
+    (e: MouseEvent) => {
+      if (!selectMode) return;
+      const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      if (!target || target === overlay || overlay?.contains(target)) return;
+      ensureOverlay();
+      const rect = target.getBoundingClientRect();
+      if (!overlay || !badge) return;
+      overlay.style.display = 'block';
+      overlay.style.top = \`\${rect.top}px\`;
+      overlay.style.left = \`\${rect.left}px\`;
+      overlay.style.width = \`\${rect.width}px\`;
+      overlay.style.height = \`\${rect.height}px\`;
+      const tag = target.tagName.toLowerCase();
+      const textSnippet = (target.innerText || target.textContent || '').trim().slice(0, 24);
+      badge.textContent = textSnippet ? \`<\${tag}> "\${textSnippet}"\` : \`<\${tag}>\`;
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'click',
+    (e: MouseEvent) => {
+      if (!selectMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      if (!target || target === overlay || overlay?.contains(target)) return;
+      selectMode = false;
+      document.body.style.cursor = '';
+      hideOverlay();
+      postToHost({
+        type: 'ELEMENT_SELECTED',
+        info: {
+          tagName: target.tagName.toLowerCase(),
+          text: (target.innerText || target.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
+          className: typeof target.className === 'string' ? target.className.slice(0, 300) : '',
+          domPath: getDomPath(target),
+          id: target.id || undefined,
+          ariaLabel: target.getAttribute('aria-label') || undefined,
+        },
+      });
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (selectMode && e.key === 'Escape') {
+        selectMode = false;
+        document.body.style.cursor = '';
+        hideOverlay();
+        postToHost({ type: 'SELECT_MODE_CANCELLED' });
+      }
+    },
+    true,
+  );
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || data.prefix !== BRIDGE_PREFIX) return;
+    if (data.type === 'TOGGLE_SELECT_MODE') {
+      selectMode = Boolean(data.enabled);
+      document.body.style.cursor = selectMode ? 'crosshair' : '';
+      if (!selectMode) hideOverlay();
+    }
+  });
+
+  postToHost({ type: 'BRIDGE_READY' });
+}
+`;
+
+function buildAtomsEnvCode(projectId: string, ensureMountId?: string): string {
+  const ensureMountSnippet = ensureMountId
+    ? `
+if (typeof document !== 'undefined' && !document.getElementById(${JSON.stringify(ensureMountId)})) {
+  const mountEl = document.createElement('div');
+  mountEl.id = ${JSON.stringify(ensureMountId)};
+  document.body.appendChild(mountEl);
+}
+`
+    : '';
+
+  return `const w = window as unknown as Record<string, unknown>;
 w.__ATOMS_PROJECT_ID__ = ${JSON.stringify(projectId)};
-
+${ensureMountSnippet}
 // Transparently proxy <img src="/api/uploads/..."> through the host window postMessage bridge
 // so user-uploaded images render reliably inside Sandpack's cross-origin iframe (immune to Chrome PNA).
 (function installUploadAssetBridge() {
@@ -209,7 +472,7 @@ w.__ATOMS_PROJECT_ID__ = ${JSON.stringify(projectId)};
     });
   }
 
-  // Intercept React's setAttribute('src', '/api/uploads/...') before browser fires a 404 request
+  // Intercept setAttribute('src', '/api/uploads/...') before browser fires a 404 request
   Element.prototype.setAttribute = function (name: string, value: string) {
     if (
       this instanceof HTMLImageElement &&
@@ -269,14 +532,60 @@ w.__ATOMS_PROJECT_ID__ = ${JSON.stringify(projectId)};
 })();
 
 export {};
-`,
+`;
+}
+
+/**
+ * Converts project VFS FileMap (relative paths like "src/App.tsx" or "src/App.vue")
+ * to Sandpack's leading-slash format and injects runtime DB/asset/preview bridges.
+ */
+export function buildSandpackFiles(
+  files: FileMap,
+  projectId: string,
+): Record<string, { code: string }> {
+  const config = resolveSandpackConfig(files);
+  const result: Record<string, { code: string }> = {};
+
+  for (const [rawPath, content] of Object.entries(files)) {
+    const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+    if (normalized === '/package.json') continue;
+    if (normalized.startsWith('/server/')) continue;
+    result[normalized] = { code: content };
+  }
+
+  // Always use the bridge-enabled DB SDK inside Sandpack iframe
+  result['/src/lib/db.ts'] = { code: BRIDGE_DB_SDK_CODE };
+
+  // Non-React runtimes use framework-agnostic preview-bridge (zero React imports)
+  if (config.framework !== 'react') {
+    result['/src/lib/preview-bridge.ts'] = { code: FRAMEWORK_AGNOSTIC_BRIDGE_CODE };
+  }
+
+  const entryScript = detectEntryScript(files, config.framework);
+  const entryWithoutExt = entryScript.replace(/\.(tsx|ts|jsx|js)$/, '');
+
+  const ensureMountId =
+    config.framework === 'vue' || config.framework === 'svelte' ? 'app' : undefined;
+  result['/src/lib/atoms-env.ts'] = {
+    code: buildAtomsEnvCode(projectId, ensureMountId),
   };
 
-  result['/index.tsx'] = {
-    code: `import './src/lib/atoms-env';
-import './src/main';
+  if (config.framework === 'react') {
+    result['/index.tsx'] = {
+      code: `import './src/lib/atoms-env';
+import '.${entryWithoutExt}';
 `,
-  };
+    };
+  } else {
+    const relFromSrc = entryWithoutExt.startsWith('/src/')
+      ? `./${entryWithoutExt.slice('/src/'.length)}`
+      : `..${entryWithoutExt}`;
+    result['/src/atoms-entry.ts'] = {
+      code: `import './lib/atoms-env';
+import '${relFromSrc}';
+`,
+    };
+  }
 
   return result;
 }

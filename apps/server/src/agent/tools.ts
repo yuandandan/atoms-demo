@@ -597,14 +597,14 @@ export function createVfsTools(workspace: VfsWorkspace, callbacks: VfsToolCallba
   const execCommandFn = callbacks.execCommand;
   const runCommand = tool({
     description:
-      'Execute a safe, whitelisted command inside the isolated Docker container workspace (/workspace). Use this to run `npx tsc --noEmit` for real TypeScript type checking, `npm run build`, test local Hono API routes via `curl -s http://127.0.0.1:3000/api/...`, or inspect files (`ls`, `cat`, `grep`). Shell operators (;, &&, |, >) are blocked.',
+      'Execute a safe, whitelisted command inside the isolated Docker container workspace. Supports typechecking (`npx tsc --noEmit`, `npx vue-tsc --noEmit`), production build (`npm run build`), installing lightweight third-party packages (`npm install <pkg>`), testing local Hono API routes (`curl -s http://127.0.0.1:3000/api/...`), and file inspection (`ls`, `cat`, `grep`). Shell operators (;, &&, |, >) are blocked.',
     parameters: z.object({
       command: z
         .string()
         .min(1)
         .max(500)
         .describe(
-          'Single whitelisted command to execute, e.g. "npx tsc --noEmit" or "curl -s http://127.0.0.1:3000/api/health"',
+          'Single whitelisted command to execute, e.g. "npx vue-tsc --noEmit", "npm install echarts", "npm run build", or "curl -s http://127.0.0.1:3000/api/health"',
         ),
     }),
     execute: async ({ command }) => {

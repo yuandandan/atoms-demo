@@ -149,18 +149,155 @@ export const PROTECTED_FILES = new Set<string>([
   'server/runtime.ts',
 ]);
 
-/** Entry files that cannot be deleted */
+/** Entry & system files that cannot be deleted */
 export const UNDELETABLE_FILES = new Set<string>([
-  'src/App.tsx',
-  'src/main.tsx',
-  'src/index.css',
-  'public/index.html',
   'package.json',
   'src/lib/preview-bridge.ts',
   'src/lib/db.ts',
   'src/lib/api.ts',
   'server/runtime.ts',
 ]);
+
+export const FRONTEND_FRAMEWORKS = ['react', 'vue', 'svelte', 'vanilla'] as const;
+export type FrontendFramework = (typeof FRONTEND_FRAMEWORKS)[number];
+
+/**
+ * Safely parses `dependencies` from a VFS package.json string.
+ */
+export function parsePackageJsonDependencies(
+  rawPackageJson: string | undefined,
+): Record<string, string> {
+  if (!rawPackageJson) return {};
+  try {
+    const parsed = JSON.parse(rawPackageJson) as { dependencies?: unknown };
+    if (!parsed || typeof parsed !== 'object' || !parsed.dependencies) return {};
+    if (typeof parsed.dependencies !== 'object' || Array.isArray(parsed.dependencies)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed.dependencies as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+        out[k.trim()] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Detects the active frontend framework from project VFS files.
+ * Priority: explicit SFC files (.vue/.svelte) -> source imports -> TSX/JSX -> vanilla -> package.json.
+ */
+export function detectFrontendFramework(files: FileMap): FrontendFramework {
+  const entries = Object.entries(files);
+  const paths = entries.map(([p]) => p.replace(/^\/+/, ''));
+
+  if (paths.some((p) => p.endsWith('.vue'))) {
+    return 'vue';
+  }
+  if (paths.some((p) => p.endsWith('.svelte'))) {
+    return 'svelte';
+  }
+
+  let hasTsxOrJsx = false;
+  let importsReact = false;
+  let importsVue = false;
+  let importsSvelte = false;
+  let hasNonReactSource = false;
+
+  for (const [rawPath, content] of entries) {
+    const p = rawPath.replace(/^\/+/, '');
+    if (p.startsWith('server/') || PROTECTED_FILES.has(p)) continue;
+
+    if (/\.(tsx|jsx)$/.test(p)) {
+      hasTsxOrJsx = true;
+    }
+
+    if (/\.(ts|tsx|js|jsx|mts|mjs)$/.test(p)) {
+      if (/from\s+['"]vue(?:\/[^'"]*)?['"]/.test(content)) {
+        importsVue = true;
+      }
+      if (/from\s+['"]svelte(?:\/[^'"]*)?['"]/.test(content)) {
+        importsSvelte = true;
+      }
+      if (/from\s+['"]react(?:-dom)?(?:\/[^'"]*)?['"]/.test(content)) {
+        importsReact = true;
+      }
+      if (p.startsWith('src/') && /\.(ts|js)$/.test(p)) {
+        hasNonReactSource = true;
+      }
+    }
+  }
+
+  if (importsVue) return 'vue';
+  if (importsSvelte) return 'svelte';
+  if (hasTsxOrJsx || importsReact) return 'react';
+  if (hasNonReactSource || files['index.html'] !== undefined) {
+    return 'vanilla';
+  }
+
+  const deps = parsePackageJsonDependencies(files['package.json']);
+  if ('vue' in deps) return 'vue';
+  if ('svelte' in deps) return 'svelte';
+  if ('react' in deps || 'react-dom' in deps) return 'react';
+  return 'vanilla';
+}
+
+/**
+ * Resolves the module entry script path (leading slash, e.g. `/src/main.ts`) for index.html.
+ */
+export function detectEntryScript(files: FileMap, framework?: FrontendFramework): string {
+  const fw = framework ?? detectFrontendFramework(files);
+
+  // Respect explicit <script type="module" src="..."> in user HTML if the target file exists
+  for (const htmlPath of ['index.html', 'public/index.html']) {
+    const html = files[htmlPath];
+    if (!html) continue;
+    const match = html.match(/<script[^>]*type=["']module["'][^>]*src=["']([^"']+)["']/i);
+    if (match?.[1]) {
+      const rawSrc = match[1].trim();
+      if (!/^https?:\/\//i.test(rawSrc)) {
+        const cleanRel = rawSrc.replace(/^\.?\//, '');
+        if (files[cleanRel] !== undefined) {
+          return `/${cleanRel}`;
+        }
+      }
+    }
+  }
+
+  const candidates =
+    fw === 'react'
+      ? ['src/main.tsx', 'src/main.jsx', 'src/main.ts', 'src/main.js']
+      : ['src/main.ts', 'src/main.js', 'src/main.tsx', 'src/main.jsx'];
+
+  for (const candidate of candidates) {
+    if (files[candidate] !== undefined) {
+      return `/${candidate}`;
+    }
+  }
+
+  return fw === 'react' ? '/src/main.tsx' : '/src/main.ts';
+}
+
+/**
+ * Selects the best default file to open in the Code Editor across frameworks.
+ */
+export function pickDefaultOpenFile(files: FileMap): string {
+  const preferred = [
+    'src/App.vue',
+    'src/App.svelte',
+    'src/App.tsx',
+    'src/App.jsx',
+    'src/main.ts',
+    'src/main.tsx',
+    'index.html',
+    'server/index.ts',
+  ];
+  for (const candidate of preferred) {
+    if (files[candidate] !== undefined) return candidate;
+  }
+  return Object.keys(files)[0] || 'src/App.tsx';
+}
 
 /**
  * Normalizes and validates a VFS file path.

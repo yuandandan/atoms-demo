@@ -12,8 +12,8 @@ import { useAppDataBridge } from '../lib/db-bridge';
 import { getOwnerToken } from '../lib/owner-token';
 import {
   SANDPACK_BASE_OPTIONS,
-  SANDPACK_CUSTOM_SETUP,
   buildSandpackFiles,
+  resolveSandpackConfig,
 } from '../lib/sandpack-files';
 import { trpc } from '../lib/trpc';
 
@@ -69,6 +69,11 @@ export function SharePage() {
       cancelled = true;
     };
   }, [slug]);
+
+  const sandpackConfig = useMemo(() => {
+    if (!data || data.deployMode !== 'snapshot') return null;
+    return resolveSandpackConfig(data.files);
+  }, [data]);
 
   const sandpackFiles = useMemo(() => {
     if (!data || data.deployMode !== 'snapshot') return {};
@@ -161,9 +166,9 @@ export function SharePage() {
       data-testid="share-page"
     >
       <SandpackProvider
-        template="react-ts"
+        template={sandpackConfig?.template ?? 'react-ts'}
         files={sandpackFiles}
-        customSetup={SANDPACK_CUSTOM_SETUP}
+        customSetup={sandpackConfig?.customSetup}
         options={SANDPACK_BASE_OPTIONS}
       >
         <SandpackPreview

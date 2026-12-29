@@ -13,6 +13,10 @@ import { env } from '../config.js';
 import { parseFilesJson, prisma } from '../db.js';
 import { logError, logInfo } from '../middleware/logger.js';
 import { sandboxManager } from '../sandbox/index.js';
+import {
+  PREINSTALLED_SANDBOX_PACKAGES,
+  readExtraDependenciesFromDisk,
+} from '../sandbox/workspace-sync.js';
 import { readUploadedImageByUrl } from '../services/upload-service.js';
 import {
   buildSystemPromptWithSummary,
@@ -587,7 +591,7 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       onFileUpsert: async (filePath, content) => {
         if (isContainerMode && containerReady) {
           await sandboxManager.dockerProvider
-            .upsertFile(projectId, filePath, content)
+            .upsertFile(projectId, filePath, content, workspace.files)
             .catch((err) => logError('sandbox_upsert_sync_failed', err, { projectId, filePath }));
         }
         emit({ type: 'file_upsert', path: filePath, content });
@@ -595,14 +599,58 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       onFileDelete: async (filePath) => {
         if (isContainerMode && containerReady) {
           await sandboxManager.dockerProvider
-            .deleteFile(projectId, filePath)
+            .deleteFile(projectId, filePath, workspace.files)
             .catch((err) => logError('sandbox_delete_sync_failed', err, { projectId, filePath }));
         }
         emit({ type: 'file_delete', path: filePath });
       },
       execCommand:
         isContainerMode && containerReady
-          ? (command) => sandboxManager.dockerProvider.exec(projectId, command)
+          ? async (command) => {
+              const res = await sandboxManager.dockerProvider.exec(projectId, command);
+              if (res.ok && res.mutatesPackages) {
+                try {
+                  const diskExtraDeps = await readExtraDependenciesFromDisk(projectId);
+                  const currentPkg = workspace.files['package.json'];
+                  let parsed: Record<string, unknown> = {
+                    name: 'atoms-generated-app',
+                    version: '1.0.0',
+                    private: true,
+                    dependencies: {},
+                  };
+                  if (currentPkg) {
+                    try {
+                      parsed = JSON.parse(currentPkg) as Record<string, unknown>;
+                    } catch {
+                      // fallback to default skeleton
+                    }
+                  }
+                  const existingDeps =
+                    parsed.dependencies && typeof parsed.dependencies === 'object'
+                      ? (parsed.dependencies as Record<string, string>)
+                      : {};
+                  const nextDeps: Record<string, string> = {};
+                  for (const [k, v] of Object.entries(existingDeps)) {
+                    if (PREINSTALLED_SANDBOX_PACKAGES.has(k) && typeof v === 'string') {
+                      nextDeps[k] = v;
+                    }
+                  }
+                  for (const [k, v] of Object.entries(diskExtraDeps)) {
+                    nextDeps[k] = v;
+                  }
+                  parsed.dependencies = Object.fromEntries(
+                    Object.entries(nextDeps).sort(([a], [b]) => a.localeCompare(b)),
+                  );
+                  const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+                  workspace.files['package.json'] = serialized;
+                  workspace.changedFiles.add('package.json');
+                  emit({ type: 'file_upsert', path: 'package.json', content: serialized });
+                } catch (err) {
+                  logError('sandbox_pkg_sync_back_failed', err, { projectId, command });
+                }
+              }
+              return res;
+            }
           : undefined,
     });
 
@@ -616,8 +664,8 @@ export async function runAgentTurn({ projectId, request, emit, signal }: RunAgen
       plannerText ? `\nArchitect Plan from Planner:\n${plannerText}` : '',
       `\nUser Request:\n${userPromptWithContext}`,
       isContainerMode && containerReady
-        ? '\nNow execute the required full-stack file edits using the tools (backend in server/db.ts + server/index.ts using Hono + node:sqlite, frontend calling apiFetch from src/lib/api.ts), then run `runCommand({ command: "npx tsc --noEmit" })` and test `curl -s http://127.0.0.1:3000/api/health` (plus core API endpoints) inside the container before providing a concise summary.'
-        : '\nNow execute the required file edits using the tools and then provide a concise summary.',
+        ? '\nNow execute the required full-stack file edits using the exact frontend framework requested by the user (Vue 3 `.vue` SFC / Svelte `.svelte` / Vanilla HTML+TS / or React 18 default; install any extra third-party packages with `npm install <pkg>` if needed; backend in server/db.ts + server/index.ts using Hono + node:sqlite, frontend calling apiFetch from src/lib/api.ts). Then run the matching typecheck/build command (`npx vue-tsc --noEmit` + `npm run build` for Vue 3, `npx tsc --noEmit` for React/TS, `npm run build` for Svelte) and test `curl -s http://127.0.0.1:3000/api/health` (plus core API endpoints) inside the container before providing a concise summary.'
+        : '\nNow execute the required file edits using the exact frontend framework requested by the user (Vue 3 / React 18 / Vanilla HTML+TS; declare any extra frontend packages in package.json dependencies) and then provide a concise summary.',
     ]
       .filter(Boolean)
       .join('\n');

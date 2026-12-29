@@ -51,6 +51,9 @@ interface ManagedContainerRecord {
 }
 
 const OWNER_TOKEN_LABEL = 'atoms.owner_token';
+const SANDBOX_LAYOUT_LABEL = 'atoms.layout';
+const SANDBOX_LAYOUT_VERSION = 'v2';
+const CONTAINER_WORKSPACE_PATH = '/opt/sandbox/workspace';
 
 const MANAGED_LABELS = {
   'atoms.managed': 'true',
@@ -101,8 +104,8 @@ export class DockerSandboxProvider implements SandboxProvider {
   private lastAvailabilityCheck = 0;
   private reaperTimer: NodeJS.Timeout | null = null;
 
-  constructor() {
-    this.docker = new DockerClient(sandboxConfig.dockerSocketPath);
+  constructor(dockerClient?: DockerClient) {
+    this.docker = dockerClient ?? new DockerClient(sandboxConfig.dockerSocketPath);
   }
 
   private withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
@@ -558,7 +561,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const nanoCpus = Math.round(sandboxConfig.cpus * 1e9);
 
     const hostConfig: Record<string, unknown> = {
-      Binds: [`${hostWorkspaceDir}:/workspace:rw`],
+      Binds: [`${hostWorkspaceDir}:${CONTAINER_WORKSPACE_PATH}:rw`],
       Memory: memoryBytes,
       MemorySwap: memorySwapBytes,
       NanoCpus: nanoCpus,
@@ -571,6 +574,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const labels: Record<string, string> = {
       ...MANAGED_LABELS,
+      [SANDBOX_LAYOUT_LABEL]: SANDBOX_LAYOUT_VERSION,
       'atoms.kind': 'dev',
       'atoms.projectId': projectId,
     };
@@ -687,7 +691,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const nanoCpus = Math.round(sandboxConfig.prodCpus * 1e9);
 
     const hostConfig: Record<string, unknown> = {
-      Binds: [`${hostDeployDir}:/workspace:rw`],
+      Binds: [`${hostDeployDir}:${CONTAINER_WORKSPACE_PATH}:rw`],
       Memory: memoryBytes,
       MemorySwap: memorySwapBytes,
       NanoCpus: nanoCpus,
@@ -700,6 +704,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const prodLabels: Record<string, string> = {
       ...MANAGED_LABELS,
+      [SANDBOX_LAYOUT_LABEL]: SANDBOX_LAYOUT_VERSION,
       'atoms.kind': 'prod',
       'atoms.projectId': projectId,
       'atoms.slug': slug,
@@ -717,7 +722,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         `ATOMS_BASE_PATH=/app/${slug}`,
         `PORT=${sandboxConfig.prodContainerPort}`,
         'HOST=0.0.0.0',
-        'SERVE_STATIC_DIR=/workspace/dist',
+        `SERVE_STATIC_DIR=${CONTAINER_WORKSPACE_PATH}/dist`,
         'NODE_OPTIONS=--max-old-space-size=160',
       ],
       Labels: prodLabels,
@@ -1044,7 +1049,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       const desiredMemoryBytes = sandboxConfig.memoryMb * 1024 * 1024;
       const limitMatches =
         inspect?.HostConfig?.Memory === desiredMemoryBytes &&
-        inspect?.Config?.Image === sandboxConfig.baseImage;
+        inspect?.Config?.Image === sandboxConfig.baseImage &&
+        inspect?.Config?.Labels?.[SANDBOX_LAYOUT_LABEL] === SANDBOX_LAYOUT_VERSION;
 
       if (inspect && !inspect.State.Dead && !inspect.State.OOMKilled && limitMatches) {
         await syncWorkspaceToDisk(projectId, resolvedFiles);
@@ -1218,7 +1224,12 @@ export class DockerSandboxProvider implements SandboxProvider {
       // Enforce per-user quota + global OOM safeguard BEFORE waking/creating prod container
       await this.evictLruIfNeeded(key, resolvedOwnerToken);
 
-      if (inspect && !inspect.State.Dead && !inspect.State.OOMKilled) {
+      if (
+        inspect &&
+        !inspect.State.Dead &&
+        !inspect.State.OOMKilled &&
+        inspect.Config?.Labels?.[SANDBOX_LAYOUT_LABEL] === SANDBOX_LAYOUT_VERSION
+      ) {
         const now = Date.now();
         rec = {
           key,
@@ -1525,15 +1536,20 @@ export class DockerSandboxProvider implements SandboxProvider {
     this.touchActivity(projectId);
   }
 
-  async upsertFile(projectId: string, filePath: string, content: string): Promise<void> {
+  async upsertFile(
+    projectId: string,
+    filePath: string,
+    content: string,
+    fullFiles?: FileMap,
+  ): Promise<void> {
     assertValidProjectId(projectId);
-    await upsertWorkspaceFileOnDisk(projectId, filePath, content);
+    await upsertWorkspaceFileOnDisk(projectId, filePath, content, fullFiles);
     this.touchActivity(projectId);
   }
 
-  async deleteFile(projectId: string, filePath: string): Promise<void> {
+  async deleteFile(projectId: string, filePath: string, fullFiles?: FileMap): Promise<void> {
     assertValidProjectId(projectId);
-    await deleteWorkspaceFileOnDisk(projectId, filePath);
+    await deleteWorkspaceFileOnDisk(projectId, filePath, fullFiles);
     this.touchActivity(projectId);
   }
 
@@ -1563,10 +1579,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       };
     }
 
+    const effectiveTimeoutMs = parsed.mutatesPackages ? Math.max(timeoutMs, 65_000) : timeoutMs;
     this.touchActivity(projectId);
     try {
       const res = await this.docker.execCommand(state.containerId, parsed.argv, {
-        timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
         maxOutputBytes: 4096,
       });
       this.touchActivity(projectId);
@@ -1576,6 +1593,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         exitCode: res.exitCode,
         output: res.output,
         truncated: res.truncated,
+        mutatesPackages: parsed.mutatesPackages,
         error: res.exitCode !== 0 ? `Command exited with code ${res.exitCode}` : undefined,
       };
     } catch (err) {
@@ -1586,6 +1604,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         exitCode: 1,
         output: '',
         truncated: false,
+        mutatesPackages: parsed.mutatesPackages,
         error: message,
       };
     }

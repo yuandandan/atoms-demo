@@ -9,6 +9,7 @@ import {
   type SelectedElementInfo,
   type SystemConfigInfo,
   type ToolStepDetail,
+  pickDefaultOpenFile,
 } from '@atoms-demo/shared';
 import { create } from 'zustand';
 
@@ -188,11 +189,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
   setFiles: (files, resetDirty = true) =>
     set((state) => {
       const nextSelected =
-        files[state.selectedFile] !== undefined
-          ? state.selectedFile
-          : files['src/App.tsx'] !== undefined
-            ? 'src/App.tsx'
-            : Object.keys(files)[0] || 'src/App.tsx';
+        files[state.selectedFile] !== undefined ? state.selectedFile : pickDefaultOpenFile(files);
       return {
         files: { ...files },
         selectedFile: nextSelected,
@@ -219,7 +216,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
       return {
         files: next,
         dirtyFiles: nextDirty,
-        selectedFile: state.selectedFile === path ? 'src/App.tsx' : state.selectedFile,
+        selectedFile: state.selectedFile === path ? pickDefaultOpenFile(next) : state.selectedFile,
       };
     }),
 

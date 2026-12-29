@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
 const host = process.env.HOST || '0.0.0.0';
-const staticDir = path.resolve(process.env.SERVE_STATIC_DIR || '/workspace/dist');
+const staticDir = path.resolve(process.env.SERVE_STATIC_DIR || '/opt/sandbox/workspace/dist');
 const basePath = (process.env.ATOMS_BASE_PATH || '').replace(/\/+$/, '');
 
 const MIME = {

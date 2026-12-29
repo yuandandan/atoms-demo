@@ -33,6 +33,7 @@ import {
   ownerTokenSchema,
   toTrpcError,
 } from '../lib/auth.js';
+import { logError } from '../middleware/logger.js';
 import { getSandboxPolicyLimits, sandboxManager } from '../sandbox/index.js';
 import {
   createBlankProject,
@@ -453,28 +454,59 @@ export const appRouter = router({
             ? `手动编辑 ${changedFiles.slice(0, 2).join(', ')}`
             : '手动保存快照');
 
-        await prisma.$transaction(async (tx) => {
-          await tx.projectVersion.create({
-            data: {
-              projectId: project.id,
-              versionNumber: nextVersion,
-              title: versionTitle,
-              filesJson: JSON.stringify(nextFiles),
-              changedFilesJson: JSON.stringify(changedFiles),
-            },
-          });
-
-          await tx.project.update({
-            where: { id: project.id },
-            data: {
-              filesJson: JSON.stringify(nextFiles),
-              currentVersion: nextVersion,
-            },
-          });
-        });
-
         if (project.sandboxMode === 'container') {
-          await sandboxManager.dockerProvider.syncFiles(project.id, nextFiles).catch(() => {});
+          try {
+            await sandboxManager.dockerProvider.syncFiles(project.id, nextFiles);
+          } catch (err) {
+            logError('project_save_files_sync_failed', err, {
+              projectId: project.id,
+              nextVersion,
+            });
+            await sandboxManager.dockerProvider
+              .syncFiles(project.id, existingFiles)
+              .catch((restoreErr) => {
+                logError('project_save_files_restore_failed', restoreErr, {
+                  projectId: project.id,
+                });
+              });
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: `容器工作区同步失败，已中止保存以保持文件一致：${err instanceof Error ? err.message : '未知错误'}`,
+            });
+          }
+        }
+
+        try {
+          await prisma.$transaction(async (tx) => {
+            await tx.projectVersion.create({
+              data: {
+                projectId: project.id,
+                versionNumber: nextVersion,
+                title: versionTitle,
+                filesJson: JSON.stringify(nextFiles),
+                changedFilesJson: JSON.stringify(changedFiles),
+              },
+            });
+
+            await tx.project.update({
+              where: { id: project.id },
+              data: {
+                filesJson: JSON.stringify(nextFiles),
+                currentVersion: nextVersion,
+              },
+            });
+          });
+        } catch (err) {
+          if (project.sandboxMode === 'container') {
+            await sandboxManager.dockerProvider
+              .syncFiles(project.id, existingFiles)
+              .catch((restoreErr) => {
+                logError('project_save_files_tx_compensate_failed', restoreErr, {
+                  projectId: project.id,
+                });
+              });
+          }
+          throw err;
         }
 
         return {
@@ -605,41 +637,76 @@ export const appRouter = router({
         }
 
         const nextVersion = project.currentVersion + 1;
+        const previousFiles = parseFilesJson(project.filesJson);
         const targetFiles = parseFilesJson(target.filesJson);
         const title = `回滚至 v${input.targetVersion} (${target.title})`;
 
-        await prisma.$transaction(async (tx) => {
-          await tx.projectVersion.create({
-            data: {
-              projectId: project.id,
-              versionNumber: nextVersion,
-              title,
-              filesJson: target.filesJson,
-              changedFilesJson: JSON.stringify(Object.keys(targetFiles)),
-            },
-          });
-
-          await tx.project.update({
-            where: { id: project.id },
-            data: {
-              filesJson: target.filesJson,
-              currentVersion: nextVersion,
-            },
-          });
-
-          await tx.message.create({
-            data: {
-              projectId: project.id,
-              role: 'assistant',
-              agentRole: 'engineer',
-              content: `已将工作区回滚至历史版本 **v${input.targetVersion}**，并生成新快照 **v${nextVersion}**。`,
-              versionNumber: nextVersion,
-            },
-          });
-        });
-
         if (project.sandboxMode === 'container') {
-          await sandboxManager.dockerProvider.syncFiles(project.id, targetFiles).catch(() => {});
+          try {
+            await sandboxManager.dockerProvider.syncFiles(project.id, targetFiles);
+          } catch (err) {
+            logError('version_rollback_sync_failed', err, {
+              projectId: project.id,
+              targetVersion: input.targetVersion,
+              nextVersion,
+            });
+            await sandboxManager.dockerProvider
+              .syncFiles(project.id, previousFiles)
+              .catch((restoreErr) => {
+                logError('version_rollback_restore_failed', restoreErr, {
+                  projectId: project.id,
+                  targetVersion: input.targetVersion,
+                });
+              });
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: `容器工作区同步失败，已中止回滚以保证版本与运行环境一致：${err instanceof Error ? err.message : '未知错误'}`,
+            });
+          }
+        }
+
+        try {
+          await prisma.$transaction(async (tx) => {
+            await tx.projectVersion.create({
+              data: {
+                projectId: project.id,
+                versionNumber: nextVersion,
+                title,
+                filesJson: target.filesJson,
+                changedFilesJson: JSON.stringify(Object.keys(targetFiles)),
+              },
+            });
+
+            await tx.project.update({
+              where: { id: project.id },
+              data: {
+                filesJson: target.filesJson,
+                currentVersion: nextVersion,
+              },
+            });
+
+            await tx.message.create({
+              data: {
+                projectId: project.id,
+                role: 'assistant',
+                agentRole: 'engineer',
+                content: `已将工作区回滚至历史版本 **v${input.targetVersion}**，并生成新快照 **v${nextVersion}**。`,
+                versionNumber: nextVersion,
+              },
+            });
+          });
+        } catch (err) {
+          if (project.sandboxMode === 'container') {
+            await sandboxManager.dockerProvider
+              .syncFiles(project.id, previousFiles)
+              .catch((restoreErr) => {
+                logError('version_rollback_tx_compensate_failed', restoreErr, {
+                  projectId: project.id,
+                  targetVersion: input.targetVersion,
+                });
+              });
+          }
+          throw err;
         }
 
         return {
